@@ -35,6 +35,8 @@ _DISALLOWED = re.compile(
 def sanitize(text: str) -> str:
     """Drop characters the font has no glyph for (they would print as boxes)."""
     cleaned = _DISALLOWED.sub("", text)
+    # a digit glued to an Arabic word is OCR noise ("PAIN2"), not a number
+    cleaned = re.sub(r"(?<=[\u0600-\u06FF])\d+|\d+(?=[\u0600-\u06FF])", " ", cleaned)
     if ARABIC_RANGE.search(cleaned):
         # the bundled Arabic fonts carry no Latin letters, so a Latin word left
         # inside an Arabic line comes out as empty boxes: drop it and keep the

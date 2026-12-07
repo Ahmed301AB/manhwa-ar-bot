@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from . import bubble, fetch, ocr, pdf, render
@@ -152,13 +153,236 @@ def _merge_overlaps(blocks: list) -> list:
     return out
 
 
+def _grid_clusters(mask: np.ndarray, cell: int = 40):
+    """Group set cells of a coarse grid into bounding boxes."""
+    H, W = mask.shape
+    gh, gw = (H + cell - 1) // cell, (W + cell - 1) // cell
+    grid = np.zeros((gh, gw), bool)
+    for gy in range(gh):
+        for gx in range(gw):
+            if mask[gy * cell:(gy + 1) * cell, gx * cell:(gx + 1) * cell].any():
+                grid[gy, gx] = True
+    seen = np.zeros_like(grid)
+    boxes = []
+    for gy in range(gh):
+        for gx in range(gw):
+            if not grid[gy, gx] or seen[gy, gx]:
+                continue
+            stack = [(gy, gx)]
+            seen[gy, gx] = True
+            cells = []
+            while stack:
+                cy, cx = stack.pop()
+                cells.append((cy, cx))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        ny, nx = cy + dy, cx + dx
+                        if 0 <= ny < gh and 0 <= nx < gw and grid[ny, nx] and not seen[ny, nx]:
+                            seen[ny, nx] = True
+                            stack.append((ny, nx))
+            ys = [c[0] for c in cells]
+            xs = [c[1] for c in cells]
+            boxes.append((
+                max(0, min(xs) * cell - 24), max(0, min(ys) * cell - 24),
+                min(W, (max(xs) + 1) * cell + 24), min(H, (max(ys) + 1) * cell + 24),
+            ))
+    return boxes
+
+
+def _bubble_blocks(img, cfg) -> list:
+    """Read the lettering inside every light bubble on its own, at three times size.
+
+    Page-scale OCR reads a small stylised line as noise and drops it, which used
+    to leave whole bubbles in English. Each light region with ink in it is read
+    again up close, where the same line comes back clean.
+    """
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    light = a > 232
+    ink = a < 120
+    H, W = a.shape
+    cell = 40
+    seeds = np.zeros_like(ink)
+    for gy in range(0, H, cell):
+        for gx in range(0, W, cell):
+            sub_ink = ink[gy:gy + cell, gx:gx + cell]
+            sub_light = light[gy:gy + cell, gx:gx + cell]
+            if int(sub_ink.sum()) > 8 and float(sub_light.mean()) > 0.5:
+                seeds[gy:gy + cell, gx:gx + cell] = True
+    blocks = []
+    for x0, y0, x1, y1 in _grid_clusters(seeds, cell):
+        if (x1 - x0) < 40 or (y1 - y0) < 24 or (x1 - x0) > 900 or (y1 - y0) > 900:
+            continue
+        crop = img.crop((x0, y0, x1, y1))
+        crop = crop.resize((crop.width * 3, crop.height * 3), Image.LANCZOS)
+        for b in ocr.group_words(ocr.ocr_words(crop, min_conf=25.0)):
+            blocks.append(ocr.Block(
+                lines=b.lines,
+                x0=x0 + b.x0 // 3, y0=y0 + b.y0 // 3,
+                x1=x0 + b.x1 // 3, y1=y0 + b.y1 // 3,
+                conf=b.conf, words=b.words,
+            ))
+    return blocks
+
+
+def _prefer_close_reads(page_blocks: list, close_blocks: list) -> list:
+    """Use the close read wherever it covers a block the page pass also found."""
+    out = list(page_blocks)
+    for b in close_blocks:
+        area_b = max(1, (b.x1 - b.x0) * (b.y1 - b.y0))
+        best, best_iou = None, 0.0
+        for i, a in enumerate(out):
+            ix = min(a.x1, b.x1) - max(a.x0, b.x0)
+            iy = min(a.y1, b.y1) - max(a.y0, b.y0)
+            if ix <= 0 or iy <= 0:
+                continue
+            inter = ix * iy
+            area_a = max(1, (a.x1 - a.x0) * (a.y1 - a.y0))
+            iou = inter / max(1, area_a + area_b - inter)
+            if iou > best_iou:
+                best, best_iou = i, iou
+        if best is not None and best_iou >= 0.3:
+            out[best] = b
+        else:
+            out.append(b)
+    return out
+
+
+def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
+    """Translate and letter these blocks on `img`. Returns the new image."""
+    if not blocks:
+        return img
+    texts = [b.text for b in blocks]
+    _t1 = time.time()
+    arabic = translator.translate(texts)
+    stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
+    # the biggest block wins a bubble: OCR sometimes splits one bubble into a
+    # main block plus a sliver, and lettering both would put a smear of tiny text
+    # under the real translation
+    order = sorted(range(len(blocks)),
+                   key=lambda i: -((blocks[i].x1 - blocks[i].x0) * (blocks[i].y1 - blocks[i].y0)))
+    for i in order:
+        blk, ar = blocks[i], arabic[i]
+        cx, cy = (blk.x0 + blk.x1) // 2, (blk.y0 + blk.y1) // 2
+        if any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
+            rep.skipped_no_bubble += 1
+            log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
+            continue
+        if cfg.provider != "none":
+            # decide before touching the art: a block we will not letter must be
+            # left exactly as drawn, never painted over and left empty
+            if _is_sfx(blk.text):
+                rep.skipped_sfx += 1
+                log.info("leave as drawn (sound effect): %r", blk.text[:40])
+                continue
+            ar = render.fit_for_bubble(render.drop_missing(ar or "", cfg.font_path))
+            if not ar:
+                rep.skipped_no_arabic += 1
+                log.info("no usable arabic for %r", (blk.text or "")[:40])
+                continue
+        bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
+        if cfg.provider != "none" and not render.fits_readably(
+            ar, cfg.font_path,
+            (blk.x0 - int(0.18 * bw), blk.y0 - int(0.26 * bh),
+             blk.x1 + int(0.18 * bw), blk.y1 + int(0.26 * bh)),
+        ):
+            rep.skipped_no_bubble += 1
+            log.info("too small to letter legibly, left as drawn: %r", (blk.text or "")[:40])
+            continue
+        covered = bubble.cover(img, blk, strict=True)
+        if covered is None:
+            # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
+            rep.skipped_no_bubble += 1
+            log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
+            continue
+        img, box, colour = covered
+        painted.append(box)
+        if ar.strip() == blk.text.strip():
+            rep.untranslated.append(f"p{number}: {blk.text[:70]}")
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+            rep.translated += 1
+        else:
+            rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
+    return img
+
+
+def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
+    """Letter the bubbles the first pass never read.
+
+    OCR at page scale reads a small stylised line as noise and drops it, which
+    leaves the bubble half in English. Anything still inked inside a light bubble
+    after the first pass is re-read at 3x, where the same line reads cleanly.
+    """
+    a0 = np.asarray(img_orig.convert("L")).astype(np.int16)
+    a1 = np.asarray(img.convert("L")).astype(np.int16)
+    ink = (a0 < 120) & (a1 < 120)
+    if not ink.any():
+        return img
+    H, W = ink.shape
+    cell = 40
+    gh, gw = (H + cell - 1) // cell, (W + cell - 1) // cell
+    grid = np.zeros((gh, gw), bool)
+    for gy in range(gh):
+        for gx in range(gw):
+            if int(ink[gy*cell:(gy+1)*cell, gx*cell:(gx+1)*cell].sum()) > 25:
+                grid[gy, gx] = True
+    seen = np.zeros_like(grid)
+    found = []
+    for gy in range(gh):
+        for gx in range(gw):
+            if not grid[gy, gx] or seen[gy, gx]:
+                continue
+            stack = [(gy, gx)]
+            seen[gy, gx] = True
+            cells = []
+            while stack:
+                cy, cx = stack.pop()
+                cells.append((cy, cx))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        ny, nx = cy + dy, cx + dx
+                        if 0 <= ny < gh and 0 <= nx < gw and grid[ny, nx] and not seen[ny, nx]:
+                            seen[ny, nx] = True
+                            stack.append((ny, nx))
+            ys = [c[0] for c in cells]
+            xs = [c[1] for c in cells]
+            x0 = max(0, min(xs) * cell - 24)
+            x1 = min(W, (max(xs) + 1) * cell + 24)
+            y0 = max(0, min(ys) * cell - 24)
+            y1 = min(H, (max(ys) + 1) * cell + 24)
+            if (x1 - x0) > 900 or (y1 - y0) > 900 or (x1 - x0) < 40 or (y1 - y0) < 24:
+                continue
+            patch = a0[y0:y1, x0:x1]
+            if float((patch > 232).mean()) < 0.35:
+                continue  # dark artwork, not a bubble
+            found.append((x0, y0, x1, y1))
+    if not found:
+        return img
+    blocks = []
+    for x0, y0, x1, y1 in found:
+        crop = img_orig.crop((x0, y0, x1, y1))
+        crop = crop.resize((crop.width * 3, crop.height * 3), Image.LANCZOS)
+        for b in ocr.group_words(ocr.ocr_words(crop, min_conf=30.0)):
+            blocks.append(ocr.Block(
+                lines=b.lines,
+                x0=x0 + b.x0 // 3, y0=y0 + b.y0 // 3,
+                x1=x0 + b.x1 // 3, y1=y0 + b.y1 // 3,
+                conf=b.conf, words=b.words,
+            ))
+    blocks = _merge_overlaps(blocks)
+    log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
+    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
     """Translate one page and return the PDF pages it cuts into."""
     stats = stats if stats is not None else {}
     _t0 = time.time()
+    img_orig = img.copy()
     blocks = ocr.find_blocks(img, cfg)
+    if cfg.provider != "none":
+        blocks = _prefer_close_reads(blocks, _bubble_blocks(img, cfg))
     stats["ocr"] = stats.get("ocr", 0.0) + (time.time() - _t0)
     blocks, skipped = _drop_credit_strips(img, blocks)
     if skipped:
@@ -166,60 +390,11 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     blocks = _merge_overlaps(blocks)
     rep.blocks += len(blocks)
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
-    if blocks:
-        texts = [b.text for b in blocks]
-        _t1 = time.time()
-        arabic = translator.translate(texts)
-        stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
-        _t2 = time.time()
-        # the biggest block wins a bubble: OCR sometimes splits one bubble into a
-        # main block plus a sliver, and lettering both would put a smear of tiny
-        # text under the real translation
-        order = sorted(range(len(blocks)),
-                       key=lambda i: -((blocks[i].x1 - blocks[i].x0) * (blocks[i].y1 - blocks[i].y0)))
-        painted: list[tuple[int, int, int, int]] = []
-        for i in order:
-            blk, ar = blocks[i], arabic[i]
-            cx, cy = (blk.x0 + blk.x1) // 2, (blk.y0 + blk.y1) // 2
-            if any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
-                rep.skipped_no_bubble += 1
-                log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
-                continue
-            if cfg.provider != "none":
-                # decide before touching the art: a block we will not letter must
-                # be left exactly as drawn, never painted over and left empty
-                if _is_sfx(blk.text):
-                    rep.skipped_sfx += 1
-                    log.info("leave as drawn (sound effect): %r", blk.text[:40])
-                    continue
-                ar = render.fit_for_bubble(render.drop_missing(ar or "", cfg.font_path))
-                if not ar:
-                    rep.skipped_no_arabic += 1
-                    log.info("no usable arabic for %r", (blk.text or "")[:40])
-                    continue
-            bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
-            if cfg.provider != "none" and not render.fits_readably(
-                ar, cfg.font_path,
-                (blk.x0 - int(0.18 * bw), blk.y0 - int(0.26 * bh),
-                 blk.x1 + int(0.18 * bw), blk.y1 + int(0.26 * bh)),
-            ):
-                rep.skipped_no_bubble += 1
-                log.info("too small to letter legibly, left as drawn: %r", (blk.text or "")[:40])
-                continue
-            covered = bubble.cover(img, blk, strict=True)
-            if covered is None:
-                # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
-                rep.skipped_no_bubble += 1
-                log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
-                continue
-            img, box, colour = covered
-            painted.append(box)
-            if ar.strip() == blk.text.strip():
-                rep.untranslated.append(f"p{number}: {blk.text[:70]}")
-            if render.draw_arabic(img, box, ar, cfg.font_path, colour):
-                rep.translated += 1
-            else:
-                rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
+    painted: list[tuple[int, int, int, int]] = []
+    _t2 = time.time()
+    img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
+    if cfg.provider != "none":
+        img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
     stats["draw"] = stats.get("draw", 0.0) + (time.time() - _t2)
     if verify:
         rep.leftover_english.extend(f"p{number}: {t}" for t in leftover_english(img, cfg))
