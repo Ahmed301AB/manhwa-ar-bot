@@ -311,6 +311,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
                 rep.skipped_no_arabic += 1
                 log.info("no usable arabic for %r", (blk.text or "")[:40])
                 continue
+            if render.is_transliteration(ar):
+                rep.skipped_no_arabic += 1
+                log.info("spelled-out letters, left as drawn: %r -> %r",
+                         (blk.text or "")[:40], ar[:60])
+                continue
         bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
         if cfg.provider != "none" and not render.fits_readably(
             ar, cfg.font_path,

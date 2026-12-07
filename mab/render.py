@@ -37,6 +37,23 @@ _DISALLOWED = re.compile(
 _PUNCT = {"?": "\u061F", ";": "\u061B", "\u2026": "...", "\u2013": "-", "\u2014": "-"}
 
 
+_LETTER_NAMES = {
+    "ايه", "إيه", "آي", "اي", "بي", "سي", "دي", "جي", "كي", "إل",
+    "إم", "كيو", "آر", "إس", "اس", "تي", "يو", "دبليو", "إكس", "اكس", "واي", "زد",
+}
+
+
+def is_transliteration(text: str) -> bool:
+    """True when Latin letters were spelled out as Arabic letter names.
+
+    "ATS TFT" comes back as "ايه تي اس تي اذ تي": there is nothing to read and
+    it prints as nonsense, so it counts as untranslatable and the block is left
+    exactly as drawn.
+    """
+    toks = [t.strip(".,!?؟؛:\"\'") for t in (text or "").split()]
+    return sum(1 for t in toks if t in _LETTER_NAMES) >= 2
+
+
 def sanitize(text: str) -> str:
     """Drop characters the font has no glyph for (they would print as boxes)."""
     text = "".join(_PUNCT.get(ch, ch) for ch in (text or ""))
