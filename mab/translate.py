@@ -120,11 +120,14 @@ class Translator:
             "generationConfig": {"temperature": 0.35, "maxOutputTokens": 2048},
         }
         models: list[str] = []
-        for name in (self.cfg.gemini_model,) + self.GEMINI_FALLBACKS:
+        # start with whichever model answered last, so a busy primary does not
+        # cost four wasted requests on every batch of the chapter
+        preferred = getattr(self, "_gemini_ok", None)
+        for name in ((preferred,) if preferred else ()) + (self.cfg.gemini_model,) + self.GEMINI_FALLBACKS:
             if name and name not in models:
                 models.append(name)
         last = ""
-        for attempt in range(3):
+        for attempt in range(2):
             for model in models:
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -148,6 +151,7 @@ class Translator:
                         continue
                     parsed = _parse_array(raw, len(texts))
                     if parsed:
+                        self._gemini_ok = model
                         return parsed
                     last = f"{model} did not return a usable JSON array"
                     log.warning("gemini %s: no usable JSON array", model)
@@ -162,7 +166,7 @@ class Translator:
                     log.warning("gemini %s busy/unavailable (%s), next model", model, r.status_code)
                     continue
                 raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
-            time.sleep(3 * (attempt + 1))
+            time.sleep(4)
         raise RuntimeError(f"Gemini kept failing: {last}")
 
     def _openai_like(self, texts: list[str], base: str, key: str, model: str) -> list[str]:
