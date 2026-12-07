@@ -50,6 +50,13 @@ COMMANDS = [
 ]
 
 
+def _bar(pct: int, width: int = 10) -> str:
+    """A text progress bar: ten blocks, filled to the percentage."""
+    pct = max(0, min(100, int(pct)))
+    filled = int(round(width * pct / 100))
+    return "\u2593" * filled + "\u2591" * (width - filled)
+
+
 class Bot:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -202,6 +209,7 @@ class Bot:
         if not self.busy.acquire(blocking=False):
             self.send(chat_id, "في شابتر شغال دلوقتي، خلّيني أخلصه الأول 🙏")
             return
+        message_id = None
         try:
             status = self.call(
                 "sendMessage", chat_id=chat_id,
@@ -209,13 +217,22 @@ class Bot:
             )
             message_id = status["message_id"]
             started = time.time()
+            last = {"pct": -1, "at": 0.0}
 
             def progress(i, total):
-                if i % 5 == 0 or i == total:
-                    self.edit(
-                        chat_id, message_id,
-                        f"⏳ صفحة {i} من {total} — {int(time.time()-started)} ثانية",
-                    )
+                # a bar instead of silence, but never more than one edit per 10%
+                # AND 6 seconds: whichever of the two is rarer
+                total = max(1, int(total or 1))
+                pct = int(round(100 * i / total))
+                now = time.time()
+                if i < total and (pct - last["pct"] < 10 or now - last["at"] < 6):
+                    return
+                last["pct"], last["at"] = pct, now
+                self.edit(
+                    chat_id, message_id,
+                    f"⏳ بترجم الفصل… {pct}%\n{_bar(pct)}\n"
+                    f"صفحة {i} من {total} — {int(now - started)} ثانية",
+                )
 
             rep: Report = run(
                 source=source,
@@ -248,11 +265,14 @@ class Bot:
                 self.last_images[chat_id] = sorted(debug.glob("page_*_ar.png"))
         except Exception as exc:  # noqa: BLE001
             log.exception("job failed")
-            self.send(
-                chat_id,
-                "معلش، حصلت مشكلة:\n<code>" + html.escape(str(exc))[:800] + "</code>\n\n"
-                "لو الموقع رافض يفتح من السيرفر، ابعتلي صور صفحات الشابتر وأنا هترجمها.",
+            text = (
+                "❌ الفصل وقف قبل ما يخلص:\n<code>" + html.escape(str(exc))[:800] + "</code>\n\n"
+                "لو الموقع رافض يفتح من السيرفر، ابعتلي صور صفحات الشابتر وأنا هترجمها."
             )
+            if message_id:
+                self.edit(chat_id, message_id, text)
+            else:
+                self.send(chat_id, text)
         finally:
             self.busy.release()
 
