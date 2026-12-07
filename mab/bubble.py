@@ -148,9 +148,10 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         ] = True
         ring = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
         colour = tuple(int(v) for v in np.median(ring, axis=0))
-        # no bubble found: only paint when the text sits on something light, like
-        # a white narration box. Lettering over artwork is left exactly as drawn.
-        if strict and sum(colour) / 3 <= 150:
+        # no bubble found: with strict, paint nothing. A block that is not inside
+        # a real bubble is lettering over art or a sound effect, and a clean
+        # untouched drawing beats a box with a guess in it.
+        if strict:
             return None
 
     if sum(colour) / 3 > 150:  # a light bubble reads as a clean white bubble
