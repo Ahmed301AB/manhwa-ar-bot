@@ -77,6 +77,23 @@ class Chat:
             raise RuntimeError(f"sendDocument: HTTP {r.status_code} {r.text[:200]}")
 
 
+class Log:
+    """Stand-in for Chat on a dry run: every message goes to the log instead."""
+
+    chat_id = 0
+    message_id = 0
+
+    def say(self, text: str) -> int:
+        log.info("would send: %s", text.replace("\n", " | "))
+        return 0
+
+    def edit(self, text: str) -> None:
+        log.info("would edit: %s", text.replace("\n", " | "))
+
+    def document(self, path: Path, caption: str) -> None:
+        log.info("would send %s (%d bytes): %s", path.name, path.stat().st_size, caption.replace("\n", " | "))
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config.load()
@@ -92,10 +109,9 @@ def main() -> int:
     series = (os.environ.get("SERIES_URL") or "").strip()
     if series.startswith("http"):
         cfg = replace(cfg, default_series_url=series)
-    chat = Chat(cfg.telegram_token, int(os.environ.get("CHAT_ID") or 0), int(os.environ.get("MESSAGE_ID") or 0))
-    if not chat.chat_id:
-        print("CHAT_ID is not set")
-        return 2
+    chat_id = int(os.environ.get("CHAT_ID") or 0)
+    # no chat means a dry run: do the work, log the timings, touch nobody's phone
+    chat = Chat(cfg.telegram_token, chat_id, int(os.environ.get("MESSAGE_ID") or 0)) if chat_id else Log()
     log.info("job start: source=%r series=%s cpu=%s", source, cfg.default_series_url,
              len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else "?")
 

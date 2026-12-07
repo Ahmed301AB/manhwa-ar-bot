@@ -25,6 +25,10 @@ on:
         description: Series page the number counts on
         required: false
         default: ""
+      provider:
+        description: Translate provider (gemini, or none for a dry run)
+        required: false
+        default: "gemini"
 
 permissions:
   contents: read
@@ -58,7 +62,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TRANSLATE_PROVIDER: gemini
+          TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'gemini' }}
           GEMINI_MODEL: gemini-2.5-flash
           MAX_PAGES: "60"
           MIN_OCR_CONF: "40"
