@@ -436,6 +436,13 @@ class Bot:
 
     def poll_forever(self):
         self.check_translate_key()
+        repo = os.environ.get("GITHUB_REPO", "").strip()
+        tok = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+        if repo and tok:
+            log.info("chapters will run on GitHub Actions: repo=%s token=%d chars", repo, len(tok))
+        else:
+            log.info("no GitHub runner configured (repo=%r token=%d chars): chapters run here",
+                     repo, len(tok))
         log.info("bot started, waiting for messages")
         while True:
             try:
