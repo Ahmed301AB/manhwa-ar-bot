@@ -112,7 +112,9 @@ class Translator:
         for attempt in range(4):
             r = self.session.post(
                 url,
-                params={"key": self.cfg.gemini_api_key},
+                # the documented REST way to send a Gemini key; works for both
+                # standard keys and the newer auth keys that AI Studio issues
+                headers={"x-goog-api-key": self.cfg.gemini_api_key},
                 json=body,
                 timeout=90,
             )
