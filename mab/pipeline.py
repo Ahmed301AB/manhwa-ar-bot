@@ -123,6 +123,35 @@ def _safe_name(text: str) -> str:
     return (text or "chapter")[:60].replace(" ", "_")
 
 
+def _merge_overlaps(blocks: list) -> list:
+    """Join blocks that sit on top of each other into one block.
+
+    OCR sometimes reads one bubble twice, a main block plus a sliver of the last
+    line. Translating them apart gives half a sentence and a second smear of
+    text, so they are merged and the model sees the whole line at once.
+    """
+    out: list = []
+    for b in sorted(blocks, key=lambda b: (b.y0, b.x0)):
+        for i, a in enumerate(out):
+            ix = min(a.x1, b.x1) - max(a.x0, b.x0)
+            iy = min(a.y1, b.y1) - max(a.y0, b.y0)
+            if ix <= 0 or iy <= 0:
+                continue
+            small = min((a.x1 - a.x0) * (a.y1 - a.y0), (b.x1 - b.x0) * (b.y1 - b.y0))
+            if small and (ix * iy) / small >= 0.6:
+                out[i] = ocr.Block(
+                    lines=a.lines + b.lines,
+                    x0=min(a.x0, b.x0), y0=min(a.y0, b.y0),
+                    x1=max(a.x1, b.x1), y1=max(a.y1, b.y1),
+                    conf=max(a.conf, b.conf),
+                    words=a.words + b.words,
+                )
+                break
+        else:
+            out.append(b)
+    return out
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
@@ -134,6 +163,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     blocks, skipped = _drop_credit_strips(img, blocks)
     if skipped:
         rep.skipped_credit += skipped
+    blocks = _merge_overlaps(blocks)
     rep.blocks += len(blocks)
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     if blocks:
