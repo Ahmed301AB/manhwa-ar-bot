@@ -1,0 +1,73 @@
+# The heavy half of the bot: one chapter, on two whole cores.
+#
+# The always-on bot sits on a free host that gives it a tenth of a CPU, where a
+# chapter takes ten minutes. This workflow is dispatched with the chat and the
+# status message the bot already posted, does the work here, and reports into
+# that same message: same bar, same final caption, same error text.
+name: chapter
+
+on:
+  repository_dispatch:
+    types: [chapter]
+  workflow_dispatch:
+    inputs:
+      chat_id:
+        description: Telegram chat to answer in
+        required: true
+      message_id:
+        description: Status message to edit (0 sends a new one)
+        required: false
+        default: "0"
+      source:
+        description: Chapter link or number
+        required: true
+      series_url:
+        description: Series page the number counts on
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# one chapter at a time, and a queued one waits instead of replacing the running one
+concurrency:
+  group: chapter
+  cancel-in-progress: false
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install tesseract
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-eng
+
+      - name: Install python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Translate the chapter
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TRANSLATE_PROVIDER: gemini
+          GEMINI_MODEL: gemini-2.5-flash
+          MAX_PAGES: "60"
+          MIN_OCR_CONF: "40"
+          PAGE_TARGET_RATIO: "1.45"
+          WORKDIR: /tmp/manhwa-bot
+          CHAT_ID: ${{ github.event.client_payload.chat_id || inputs.chat_id }}
+          MESSAGE_ID: ${{ github.event.client_payload.message_id || inputs.message_id }}
+          SOURCE: ${{ github.event.client_payload.source || inputs.source }}
+          SERIES_URL: ${{ github.event.client_payload.series_url || inputs.series_url }}
+        run: |
+          echo "cores: $(nproc)"
+          python -m mab.job_runner

@@ -235,11 +235,50 @@ class Bot:
         return dest
 
     # ---------------------------------------------------------------------- jobs
+    def dispatch_remote(self, chat_id: int, message_id: int, source: str | None) -> bool:
+        """Hand the chapter to a bigger free runner. True when it took the job.
+
+        The small host this bot lives on gets a tenth of a CPU, which is minutes
+        per chapter. A GitHub Actions runner gets two whole cores for free on a
+        public repo, so the heavy work goes there and reports into this same
+        message. Anything missing means "just do it here".
+        """
+        token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+        repo = os.environ.get("GITHUB_REPO", "").strip()
+        if not (token and repo and source):
+            return False
+        payload = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "source": source,
+            "series_url": self.series_for(chat_id),
+        }
+        try:
+            r = self.session.post(
+                f"https://api.github.com/repos/{repo}/dispatches",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                json={"event_type": "chapter", "client_payload": payload},
+                timeout=25,
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back to local work
+            log.warning("remote dispatch failed: %s", exc)
+            return False
+        if r.status_code in (201, 204):
+            log.info("dispatched chapter to %s: %r", repo, source)
+            return True
+        log.warning("remote dispatch refused: HTTP %s %s", r.status_code, r.text[:300])
+        return False
+
     def handle_job(self, chat_id: int, source: str | None, image_paths: list[str] | None):
         if not self.busy.acquire(blocking=False):
             self.send(chat_id, "في شابتر شغال دلوقتي، خلّيني أخلصه الأول 🙏")
             return
         message_id = None
+        release_later = False
         try:
             status = self.call(
                 "sendMessage", chat_id=chat_id,
@@ -263,6 +302,15 @@ class Bot:
                     f"⏳ بترجم الفصل… {pct}%\n{_bar(pct)}\n"
                     f"صفحة {i} من {total} — {int(now - started)} ثانية",
                 )
+
+            if image_paths is None and self.dispatch_remote(chat_id, message_id, source):
+                self.edit(
+                    chat_id, message_id,
+                    "⏳ الشابتر بيترجم على سيرفر أسرع (٢ كور مش ٠٫١).\n"
+                    "الشريط هيتحدّث هنا أول ما يبدأ.",
+                )
+                release_later = True
+                return
 
             rep: Report = run(
                 source=source,
@@ -304,7 +352,14 @@ class Bot:
             else:
                 self.send(chat_id, text)
         finally:
-            self.busy.release()
+            if release_later:
+                # the chapter is running elsewhere; keep the bot honest about
+                # being busy, but never for longer than the hold window
+                hold = int(os.environ.get("REMOTE_HOLD_SECONDS", "600") or 600)
+                threading.Timer(hold, self.busy.release).start()
+                log.info("remote job in flight, busy for the next %ss", hold)
+            else:
+                self.busy.release()
 
     def worker(self):
         while True:

@@ -1,0 +1,153 @@
+"""Run one chapter job on a big runner, driven by environment variables.
+
+The always-on bot sits on a small free host where a chapter takes ten minutes.
+When a bigger free runner is configured, the bot dispatches the chapter there
+and this process does the heavy work on a real CPU, then reports into the same
+Telegram message: the same progress bar, the same final caption, the same
+Arabic error text.
+"""
+from __future__ import annotations
+
+import html
+import logging
+import os
+import re
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import requests
+
+from .config import Config
+from .pipeline import run
+
+log = logging.getLogger("mab.job_runner")
+API = "https://api.telegram.org/bot{token}/{method}"
+
+
+def _bar(pct: int, width: int = 10) -> str:
+    """A text progress bar: ten blocks, filled to the percentage."""
+    pct = max(0, min(100, int(pct)))
+    filled = int(round(width * pct / 100))
+    return "\u2593" * filled + "\u2591" * (width - filled)
+
+
+class Chat:
+    """The three Telegram calls a job needs, and nothing else."""
+
+    def __init__(self, token: str, chat_id: int, message_id: int):
+        self.token = token
+        self.chat_id = chat_id
+        self.message_id = message_id
+        self.session = requests.Session()
+
+    def _post(self, method: str, timeout: int = 60, **params):
+        r = self.session.post(API.format(token=self.token, method=method), json=params, timeout=timeout)
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"telegram {method}: {data.get('description')}")
+        return data["result"]
+
+    def say(self, text: str) -> int:
+        msg = self._post("sendMessage", chat_id=self.chat_id, text=text, parse_mode="HTML",
+                         disable_web_page_preview=True)
+        self.message_id = msg["message_id"]
+        return self.message_id
+
+    def edit(self, text: str) -> None:
+        if not self.message_id:
+            self.say(text)
+            return
+        try:
+            self._post("editMessageText", chat_id=self.chat_id, message_id=self.message_id,
+                       text=text, parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as exc:  # noqa: BLE001 - editing is best effort
+            log.warning("edit failed: %s", exc)
+
+    def document(self, path: Path, caption: str) -> None:
+        with open(path, "rb") as fh:
+            r = self.session.post(
+                API.format(token=self.token, method="sendDocument"),
+                data={"chat_id": self.chat_id, "caption": caption[:1000]},
+                files={"document": (path.name, fh, "application/pdf")},
+                timeout=300,
+            )
+        if r.status_code != 200:
+            raise RuntimeError(f"sendDocument: HTTP {r.status_code} {r.text[:200]}")
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = Config.load()
+    if not cfg.telegram_token:
+        print("TELEGRAM_BOT_TOKEN is not set")
+        return 2
+    for problem in cfg.check():
+        print("configuration problem:", problem)
+        if cfg.provider in ("gemini", "openai"):
+            return 2
+
+    source = (os.environ.get("SOURCE") or "").strip()
+    series = (os.environ.get("SERIES_URL") or "").strip()
+    if series.startswith("http"):
+        cfg = replace(cfg, default_series_url=series)
+    chat = Chat(cfg.telegram_token, int(os.environ.get("CHAT_ID") or 0), int(os.environ.get("MESSAGE_ID") or 0))
+    if not chat.chat_id:
+        print("CHAT_ID is not set")
+        return 2
+    log.info("job start: source=%r series=%s cpu=%s", source, cfg.default_series_url,
+             len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else "?")
+
+    started = time.time()
+    last = {"pct": -1, "at": 0.0}
+
+    def progress(i, total):
+        # a bar instead of silence, but never more than one edit per 10%
+        # AND 6 seconds: whichever of the two is rarer
+        total = max(1, int(total or 1))
+        pct = int(round(100 * i / total))
+        now = time.time()
+        if i < total and (pct - last["pct"] < 10 or now - last["at"] < 6):
+            return
+        last["pct"], last["at"] = pct, now
+        chat.edit(f"⏳ بترجم الفصل… {pct}%\n{_bar(pct)}\nصفحة {i} من {total} — {int(now - started)} ثانية")
+
+    try:
+        rep = run(
+            source=source or None,
+            image_paths=None,
+            cfg=cfg,
+            out_path=Path(cfg.workdir) / f"chapter_{int(time.time())}.pdf",
+            progress=progress,
+        )
+        name = re.sub(r"[^\w\-]+", "_", (rep.title or "chapter"))[:50] or "chapter"
+        final = Path(cfg.workdir) / f"{name}_ar.pdf"
+        Path(rep.pdf_path).rename(final)
+        size_mb = final.stat().st_size / (1024 * 1024)
+        if size_mb > 45:
+            chat.edit(
+                f"الفصل طلع كبير أوي ({size_mb:.0f} ميجا) وتليجرام مش هيقبل يبعته.\n"
+                "ابعتلي رقم صفحة أو مدى صفحات (مثلاً 1-20) وأنا أعملك الجزء ده."
+            )
+            return 0
+        caption = (
+            f"✅ خلصت: {html.escape(rep.title or 'الشابتر')}\n"
+            f"{html.escape(rep.summary_ar())}\n"
+            f"{int(rep.seconds)} ثانية"
+        )
+        chat.document(final, caption)
+        chat.edit(caption)
+        log.info("job done in %.1fs: %s", time.time() - started, rep.summary_ar())
+        return 0
+    except Exception as exc:  # noqa: BLE001 - the user hears about it, never silence
+        log.exception("job failed")
+        chat.edit(
+            "❌ الفصل وقف قبل ما يخلص:\n<code>" + html.escape(str(exc))[:800] + "</code>\n\n"
+            "لو الموقع رافض يفتح من السيرفر، ابعتلي صور صفحات الشابتر وأنا هترجمها."
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
