@@ -109,51 +109,61 @@ class Translator:
             log.warning("could not write translation cache: %s", exc)
 
     # -------------------------------------------------------------- providers
+    # Gemini answers 404 for a model it cannot serve this key right now (busy or
+    # restricted), which used to kill a whole page of dialogue. Walk the model
+    # list instead of giving up, so one bad answer never leaves English behind.
+    GEMINI_FALLBACKS = ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest")
+
     def _gemini(self, texts: list[str]) -> list[str]:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.cfg.gemini_model}:generateContent"
-        )
         body = {
             "contents": [{"role": "user", "parts": [{"text": self.prompt + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
             "generationConfig": {"temperature": 0.35, "maxOutputTokens": 2048},
         }
-        for attempt in range(4):
-            r = self.session.post(
-                url,
-                # the documented REST way to send a Gemini key; works for both
-                # standard keys and the newer auth keys that AI Studio issues
-                headers={"x-goog-api-key": self.cfg.gemini_api_key},
-                json=body,
-                timeout=90,
-            )
-            if r.status_code == 200:
-                data = r.json()
-                try:
-                    raw = data["candidates"][0]["content"]["parts"][0]["text"]
-                except (KeyError, IndexError):
-                    raise RuntimeError(f"unexpected Gemini reply: {json.dumps(data)[:300]}")
-                parsed = _parse_array(raw, len(texts))
-                if parsed:
-                    return parsed
-                raise RuntimeError("Gemini did not return a usable JSON array")
-            if r.status_code in (429, 500, 503) and attempt < 3:
-                wait = 5 * (attempt + 1)
-                log.warning("gemini busy (%s), retrying in %ss", r.status_code, wait)
-                time.sleep(wait)
-                continue
-            if r.status_code in (401, 403):
-                raise RuntimeError(
-                    "Gemini rejected the API key (HTTP %s). Check GEMINI_API_KEY at aistudio.google.com/apikey."
-                    % r.status_code
+        models: list[str] = []
+        for name in (self.cfg.gemini_model,) + self.GEMINI_FALLBACKS:
+            if name and name not in models:
+                models.append(name)
+        last = ""
+        for attempt in range(3):
+            for model in models:
+                url = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent"
                 )
-            if r.status_code == 404:
-                raise RuntimeError(
-                    f"model {self.cfg.gemini_model!r} not found for this key. Set GEMINI_MODEL to one "
-                    "from aistudio.google.com (for example gemini-2.5-flash)."
+                r = self.session.post(
+                    url,
+                    # the documented REST way to send a Gemini key; works for both
+                    # standard keys and the newer auth keys that AI Studio issues
+                    headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                    json=body,
+                    timeout=90,
                 )
-            raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
-        raise RuntimeError("Gemini kept failing")
+                if r.status_code == 200:
+                    data = r.json()
+                    try:
+                        raw = data["candidates"][0]["content"]["parts"][0]["text"]
+                    except (KeyError, IndexError):
+                        last = f"unexpected reply from {model}"
+                        log.warning("gemini %s: unexpected reply shape", model)
+                        continue
+                    parsed = _parse_array(raw, len(texts))
+                    if parsed:
+                        return parsed
+                    last = f"{model} did not return a usable JSON array"
+                    log.warning("gemini %s: no usable JSON array", model)
+                    continue
+                if r.status_code in (401, 403):
+                    raise RuntimeError(
+                        "Gemini rejected the API key (HTTP %s). Check GEMINI_API_KEY at aistudio.google.com/apikey."
+                        % r.status_code
+                    )
+                if r.status_code in (404, 429, 500, 503):
+                    last = f"HTTP {r.status_code} on {model}"
+                    log.warning("gemini %s busy/unavailable (%s), next model", model, r.status_code)
+                    continue
+                raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
+            time.sleep(3 * (attempt + 1))
+        raise RuntimeError(f"Gemini kept failing: {last}")
 
     def _openai_like(self, texts: list[str], base: str, key: str, model: str) -> list[str]:
         r = self.session.post(
@@ -249,10 +259,18 @@ class Translator:
             while sum(len(x) for x in lines) > MAX_CHARS and len(lines) > 1:
                 lines = lines[: len(lines) // 2]
             chunk = chunk[: len(lines)]
+            translated = None
             try:
                 translated = self._translate_chunk(lines)
             except Exception as exc:  # noqa: BLE001
                 log.warning("translation failed for %d lines: %s", len(lines), exc)
+                # one more go after a pause: a busy provider usually answers next time
+                try:
+                    time.sleep(8)
+                    translated = self._translate_chunk(lines)
+                except Exception as exc1:  # noqa: BLE001
+                    log.warning("second try failed for %d lines: %s", len(lines), exc1)
+            if translated is None:
                 # a plain machine translation beats leaving English in the bubble
                 try:
                     translated = self._google_free(lines)

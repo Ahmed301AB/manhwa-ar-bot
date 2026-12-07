@@ -53,6 +53,10 @@ def sanitize(text: str) -> str:
     cleaned = re.sub(r"[" + _DIAC + r"]+(?=\s|$)", "", cleaned)
     # a digit glued to an Arabic word is OCR noise ("PAIN2"), not a number
     cleaned = re.sub(r"(?<=[\u0600-\u06FF])\d+|\d+(?=[\u0600-\u06FF])", " ", cleaned)
+    # a lone digit left hanging at the end of a full sentence is the OCR reading
+    # of a "?" or "!" ("INJURIES?" came back as "INJURIES 2"), never a number
+    if len(cleaned.split()) >= 3:
+        cleaned = re.sub(r"\s*\d{1,2}$", "", cleaned).strip()
     if ARABIC_RANGE.search(cleaned):
         # the bundled Arabic fonts carry no Latin letters, so a Latin word left
         # inside an Arabic line comes out as empty boxes: drop it and keep the
