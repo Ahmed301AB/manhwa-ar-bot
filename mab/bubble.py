@@ -67,8 +67,13 @@ def _seed_near(light: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, 
     return int(y0 + y), int(x0 + x)
 
 
-def cover(img: Image.Image, block: Block) -> tuple[Image.Image, tuple[int, int, int, int], tuple[int, int, int]]:
-    """Paint over one text block. Returns (image, box_for_arabic, background_colour)."""
+def cover(img: Image.Image, block: Block, strict: bool = False):
+    """Paint over one text block. Returns (image, box_for_arabic, background_colour).
+
+    With strict=True, a block that is not sitting inside a light bubble returns
+    None instead of a painted rectangle: sound effects and lettering over art
+    are left exactly as the artist drew them.
+    """
     W, H = img.size
     x0, y0, x1, y1 = block.box
     bw, bh = max(1, x1 - x0), max(1, y1 - y0)
@@ -132,6 +137,9 @@ def cover(img: Image.Image, block: Block) -> tuple[Image.Image, tuple[int, int, 
             colour = tuple(int(v) for v in np.median(base, axis=0))
         else:
             use_reach = False
+
+    if not use_reach and strict:
+        return None
 
     if not use_reach:
         m = max(8, int(0.18 * bw_s))

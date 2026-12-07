@@ -40,6 +40,7 @@ class Report:
     skipped_no_arabic: int = 0
     skipped_credit: int = 0
     skipped_sfx: int = 0
+    skipped_no_bubble: int = 0
     seconds: float = 0.0
     provider: str = ""
 
@@ -145,11 +146,16 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                 if _is_sfx(blk.text):
                     rep.skipped_sfx += 1
                     continue
-                ar = render.fit_for_bubble(ar or "")
+                ar = render.fit_for_bubble(render.drop_missing(ar or "", cfg.font_path))
                 if not ar:
                     rep.skipped_no_arabic += 1
                     continue
-            img, box, colour = bubble.cover(img, blk)
+            covered = bubble.cover(img, blk, strict=True)
+            if covered is None:
+                # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
+                rep.skipped_no_bubble += 1
+                continue
+            img, box, colour = covered
             if ar.strip() == blk.text.strip():
                 rep.untranslated.append(f"p{number}: {blk.text[:70]}")
             if render.draw_arabic(img, box, ar, cfg.font_path, colour):

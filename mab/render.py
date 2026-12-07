@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+from functools import lru_cache
 
 from PIL import ImageDraw, ImageFont, features
 
@@ -42,6 +43,35 @@ def sanitize(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 LINE_SPACING = 1.32
+
+
+@lru_cache(maxsize=8)
+def _missing_glyphs(font_path: str) -> frozenset:
+    """Characters this font has no glyph for: they would print as empty boxes."""
+    try:
+        font = ImageFont.truetype(font_path, 24)
+    except Exception:  # noqa: BLE001 - no font, no claim about glyphs
+        return frozenset()
+    ref = bytes(font.getmask("\ue000"))
+    missing = set()
+    for lo, hi in [(0x0600, 0x06FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)]:
+        for cp in range(lo, hi):
+            ch = chr(cp)
+            try:
+                if bytes(font.getmask(ch)) == ref:
+                    missing.add(ch)
+            except Exception:  # noqa: BLE001
+                missing.add(ch)
+    return frozenset(missing)
+
+
+def drop_missing(text: str, font_path: str) -> str:
+    """Remove any character the bundled font cannot draw, so no tofu reaches a page."""
+    bad = _missing_glyphs(font_path)
+    if not bad:
+        return text
+    return re.sub(r"\s+", " ", "".join(ch for ch in text if ch not in bad)).strip()
+
 _WORDY = re.compile(r"[\u0600-\u06FF]{2,}")
 
 
