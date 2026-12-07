@@ -67,6 +67,41 @@ def _seed_near(light: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, 
     return int(y0 + y), int(x0 + x)
 
 
+def _rect_panel(light: np.ndarray, blk: tuple[int, int, int, int]):
+    """Find the white narration box the text sits in, if there is one.
+
+    A caption box is a rectangle of flat light colour with a border around it, so
+    it grows out of the text box evenly in all four directions and stops where
+    the picture starts. Growing too far is refused.
+    """
+    h, w = light.shape
+    x0, y0, x1, y1 = blk
+    max_w = int((x1 - x0) * 2.5)
+    max_h = int((y1 - y0) * 2.5)
+
+    def row_ok(y, a, b):
+        return 0 <= y < h and light[y, a:b].mean() >= 0.92
+
+    def col_ok(x, a, b):
+        return 0 <= x < w and light[a:b, x].mean() >= 0.92
+
+    left, right, top, bottom = x0, x1, y0, y1
+    while left > 0 and (right - left) < max_w and col_ok(left - 1, top, bottom):
+        left -= 1
+    while right < w and (right - left) < max_w and col_ok(right, top, bottom):
+        right += 1
+    while top > 0 and (bottom - top) < max_h and row_ok(top - 1, left, right):
+        top -= 1
+    while bottom < h and (bottom - top) < max_h and row_ok(bottom, left, right):
+        bottom += 1
+    bw, bh = right - left, bottom - top
+    if bw < 0.9 * (x1 - x0) or bh < 0.9 * (y1 - y0):
+        return None
+    if bw * bh < 1.05 * (x1 - x0) * (y1 - y0):
+        return None
+    return left, top, right, bottom
+
+
 def cover(img: Image.Image, block: Block, strict: bool = False):
     """Paint over one text block. Returns (image, box_for_arabic, background_colour).
 
@@ -110,6 +145,7 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     reach = _flood(light, seed) if seed else np.zeros_like(light)
 
     use_reach = False
+    panel = None
     if reach.any():
         area = float(reach.sum())
         ys, xs = np.where(reach)
@@ -138,7 +174,7 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         else:
             use_reach = False
 
-    if not use_reach:
+    if not use_reach and panel is None:
         m = max(8, int(0.18 * bw_s))
         my = max(6, int(0.26 * bh_s))
         fill = np.zeros_like(light)
@@ -148,11 +184,16 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         ] = True
         ring = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
         colour = tuple(int(v) for v in np.median(ring, axis=0))
-        # no bubble found: with strict, paint nothing. A block that is not inside
-        # a real bubble is lettering over art or a sound effect, and a clean
-        # untouched drawing beats a box with a guess in it.
-        if strict:
+        # no bubble: a white narration box is still fair game, lettering over
+        # artwork is not. Anything else keeps the artist's own drawing.
+        panel = _rect_panel(light, blk) if strict else None
+        if strict and panel is None:
             return None
+        if panel is not None:
+            fill = np.zeros_like(light)
+            fill[panel[1] : panel[3], panel[0] : panel[2]] = True
+            vals = arr[panel[1] : panel[3], panel[0] : panel[2]].reshape(-1, 3)
+            colour = tuple(int(v) for v in np.median(vals, axis=0))
 
     if sum(colour) / 3 > 150:  # a light bubble reads as a clean white bubble
         colour = tuple(min(255, int(c * 0.25 + 255 * 0.75)) for c in colour)
