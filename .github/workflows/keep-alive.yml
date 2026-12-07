@@ -1,0 +1,45 @@
+# Keeps the free Render web service awake.
+#
+# A free Render web service spins down after 15 minutes without incoming
+# traffic, and a Telegram polling bot makes no incoming traffic of its own.
+# This workflow requests the service URL every 10 minutes, which is what keeps
+# it running.
+#
+# The daily job writes a timestamp into .keepalive. It exists because GitHub
+# turns scheduled workflows off after 60 days without repository activity, and
+# a switched-off schedule would let the bot fall asleep for good.
+name: keep-alive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # ping the service every 10 minutes
+    - cron: "17 4 * * *"     # once a day: record activity so the schedule stays on
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    if: github.event.schedule != '17 4 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request the service URL
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 --retry 2 \
+            "https://manhwa-ar-bot.onrender.com/")
+          echo "HTTP $code"
+
+  heartbeat:
+    if: github.event.schedule == '17 4 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record activity
+        run: |
+          date -u +%Y-%m-%dT%H:%M:%SZ > .keepalive
+          git config user.name "keep-alive"
+          git config user.email "keep-alive@users.noreply.github.com"
+          git add .keepalive
+          git commit -m "keep-alive $(date -u +%Y-%m-%d)" || exit 0
+          git push

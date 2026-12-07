@@ -158,6 +158,15 @@ card) that requests your Render URL every 10 minutes.
    requests that URL every 10 minutes so the instance does not fall asleep.
 5. Send `52` to your bot.
 
+**Keeping it awake (already set up).** A free Render service sleeps after 15
+minutes without incoming traffic, and this bot makes no incoming traffic of its own.
+The repo contains `.github/workflows/keep-alive.yml`, which requests the service URL
+every 10 minutes from GitHub's own runners (free on a public repository), so the
+instance stays awake. It also writes a timestamp into `.keepalive` once a day, because
+GitHub switches scheduled workflows off after 60 days without repository activity.
+If the ping ever stops, the worst case is a slow reply: the next request wakes the
+service and Telegram holds the messages until the bot asks for them.
+
 **Moving to a paid small instance later.** The bot only needs Python, tesseract and
 outbound internet, so any always-on box works: Render's smallest paid instance
 (check the current price on render.com/pricing - it is the plan that does not spin
