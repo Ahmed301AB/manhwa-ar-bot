@@ -13,6 +13,9 @@ from pathlib import Path
 
 import requests
 
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
+_LATIN_WORD = re.compile(r"[A-Za-z]{3,}")
+
 log = logging.getLogger(__name__)
 
 PROMPT_MSA = """You translate English comic and manhwa dialogue into clear Modern Standard Arabic (العربية الفصحى).
@@ -257,6 +260,16 @@ class Translator:
                     continue
             for (i, src), dst in zip(chunk, translated):
                 dst = dst.strip() or src
+                if not _ARABIC.search(dst) and _LATIN_WORD.search(src):
+                    # the model handed the English back: one plain machine pass
+                    # beats leaving an English bubble in an Arabic chapter
+                    try:
+                        alt = self._google_free([src])[0].strip()
+                        if _ARABIC.search(alt):
+                            dst = alt
+                            self.fallback_used += 1
+                    except Exception as exc:  # noqa: BLE001 - keep the echo if this fails
+                        log.warning("second try for %r failed: %s", src[:40], exc)
                 result[i] = dst
                 self.cache[self._key(src)] = dst
             self._save_cache()

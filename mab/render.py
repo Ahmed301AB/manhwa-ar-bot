@@ -42,6 +42,29 @@ def sanitize(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 LINE_SPACING = 1.32
+_WORDY = re.compile(r"[\u0600-\u06FF]{2,}")
+
+
+def fit_for_bubble(text: str) -> str:
+    """Return the Arabic worth drawing, or "" when it is fragments, not a sentence.
+
+    Stylised sound effects and logos come back from OCR as noise, and the model
+    answers that noise with a couple of stray letters. Painting a bubble for that
+    is worse than leaving the artwork alone, so anything that is not at least one
+    real Arabic word gets dropped.
+    """
+    s = sanitize(text or "")
+    if not _WORDY.search(s):
+        return ""
+    words = s.split()
+    if sum(len(w) for w in words) < 4:
+        return ""
+    singles = sum(1 for w in words if len(w) == 1)
+    if len(words) > 2 and singles / len(words) >= 0.5:
+        return ""  # letter-by-letter noise like "س ي د بليو"
+    if len(words) > 1 and sum(len(w) for w in words) / len(words) < 2:
+        return ""  # letter-by-letter noise like "س ي د"
+    return s
 
 
 def _shape(text: str) -> str:

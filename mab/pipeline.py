@@ -39,6 +39,7 @@ class Report:
     leftover_english: list[str] = field(default_factory=list)
     skipped_no_arabic: int = 0
     skipped_credit: int = 0
+    skipped_sfx: int = 0
     seconds: float = 0.0
     provider: str = ""
 
@@ -71,6 +72,27 @@ def leftover_english(img: Image.Image, cfg) -> list[str]:
         if len(words) >= 2 and blk.conf >= 60:
             out.append(blk.text)
     return out
+
+
+_KOREAN = re.compile(r"[\uac00-\ud7a3\u3130-\u318f]")
+
+
+def _is_sfx(text: str) -> bool:
+    """True for sound effects and lettering that is not speech.
+
+    A clean untouched SFX reads fine; a grey box with two stray letters in it does
+    not. Anything short, symbol-heavy, Korean, or a single word with no sentence
+    around it is left alone.
+    """
+    t = (text or "").strip()
+    if len(t) <= 2:
+        return True
+    if _KOREAN.search(t):
+        return True
+    letters = sum(ch.isalpha() for ch in t)
+    if letters < 0.6 * len(t):
+        return True
+    return False
 
 
 def _drop_credit_strips(img, blocks):
@@ -117,12 +139,16 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
         _t2 = time.time()
         for blk, ar in zip(blocks, arabic):
-            if cfg.provider != "none" and not _ARABIC.search(ar or ""):
-                # garbled OCR (a stylised title, a logo, a sound effect) came back
-                # with no Arabic at all: leave the artwork untouched rather than
-                # paint the bubble and write empty boxes in it
-                rep.skipped_no_arabic += 1
-                continue
+            if cfg.provider != "none":
+                # decide before touching the art: a block we will not letter must
+                # be left exactly as drawn, never painted over and left empty
+                if _is_sfx(blk.text):
+                    rep.skipped_sfx += 1
+                    continue
+                ar = render.fit_for_bubble(ar or "")
+                if not ar:
+                    rep.skipped_no_arabic += 1
+                    continue
             img, box, colour = bubble.cover(img, blk)
             if ar.strip() == blk.text.strip():
                 rep.untranslated.append(f"p{number}: {blk.text[:70]}")
