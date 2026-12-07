@@ -313,6 +313,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
         painted.append(box)
         if ar.strip() == blk.text.strip():
             rep.untranslated.append(f"p{number}: {blk.text[:70]}")
+        log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         if render.draw_arabic(img, box, ar, cfg.font_path, colour):
             rep.translated += 1
         else:
