@@ -268,7 +268,7 @@ class Bot:
             log.warning("remote dispatch failed: %s", exc)
             return False
         if r.status_code in (201, 204):
-            log.info("dispatched chapter to %s: %r", repo, source)
+            log.info("dispatched chapter to %s for chat %s: %r", repo, chat_id, source)
             return True
         log.warning("remote dispatch refused: HTTP %s %s", r.status_code, r.text[:300])
         return False
