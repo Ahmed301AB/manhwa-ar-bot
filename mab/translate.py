@@ -1,6 +1,8 @@
 """Translation providers. English lettering in, Arabic out (MSA by default)."""
 from __future__ import annotations
 
+import os
+
 import hashlib
 import json
 import logging
@@ -259,5 +261,5 @@ class Translator:
                 self.cache[self._key(src)] = dst
             self._save_cache()
             if self.provider in ("gemini", "pollinations", "openai"):
-                time.sleep(1.2)  # stay under free-tier rate limits
+                time.sleep(float(os.environ.get("TRANSLATE_PAUSE", "0.4")))
         return result

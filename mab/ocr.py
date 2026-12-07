@@ -101,10 +101,12 @@ def _run_tsv(image: Image.Image, psm: int = 11) -> list[Word]:
         path = fh.name
         image.save(path, dpi=(96, 96))
     try:
+        env = dict(os.environ, OMP_THREAD_LIMIT="1")
         proc = subprocess.run(
             [TESSERACT, path, "-", "--psm", str(psm), "-l", "eng", "-c", "preserve_interword_spaces=1", "tsv"],
             capture_output=True,
             timeout=180,
+            env=env,
         )
         out = proc.stdout.decode("utf-8", "replace")
     finally:
@@ -141,8 +143,18 @@ def _iou(a: Word, b: Word) -> float:
     return inter / max(union, 1)
 
 
-def ocr_words(image: Image.Image, min_conf: float = 55.0) -> list[Word]:
-    """OCR the page in horizontal tiles (a 700x8000 strip does not fit in one pass)."""
+def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0) -> list[Word]:
+    """OCR the page in horizontal tiles (a 700x8000 strip does not fit in one pass).
+
+    Tesseract cost follows pixel count, so an optional `scale` runs it on a
+    smaller copy and maps the word boxes back to page coordinates.
+    """
+    scale = float(scale or 1.0)
+    if scale < 0.999:
+        image = image.resize(
+            (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
+            Image.LANCZOS,
+        )
     gray = image.convert("L")
     W, H = gray.size
     words: list[Word] = []
@@ -155,9 +167,16 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0) -> list[Word]:
         # of the dark bands only, so a mostly-white page is not OCRed twice
         tile_arr = np.asarray(tile)
         band = 400
+        negatives = 0
         for by in range(0, tile_arr.shape[0], band):
+            if negatives >= 2:
+                break
             sub = tile_arr[by : by + band]
             if sub.size and float((sub < 90).mean()) > 0.35:
+                # only bands the plain pass could not read at all
+                if any(by <= w.cy <= by + band for w in tile_words):
+                    continue
+                negatives += 1
                 inv = Image.fromarray(255 - sub)
                 for w in _run_tsv(inv):
                     w.y0 += by
@@ -179,6 +198,13 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0) -> list[Word]:
         if y1 >= H:
             break
         y = y1 - TILE_OVERLAP
+    if scale < 0.999:
+        back = 1.0 / scale
+        for w in words:
+            w.x0 = int(round(w.x0 * back))
+            w.x1 = int(round(w.x1 * back))
+            w.y0 = int(round(w.y0 * back))
+            w.y1 = int(round(w.y1 * back))
     return words
 
 
@@ -270,7 +296,7 @@ def group_words(words: list[Word]) -> list[Block]:
 
 
 def find_blocks(image: Image.Image, cfg) -> list[Block]:
-    words = ocr_words(image, min_conf=cfg.min_ocr_conf)
+    words = ocr_words(image, min_conf=cfg.min_ocr_conf, scale=getattr(cfg, "ocr_scale", 1.0))
     blocks = group_words(words)
     blocks.sort(key=lambda b: (b.y0, b.x0))
     return blocks[: cfg.max_blocks_per_page]

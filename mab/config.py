@@ -37,6 +37,7 @@ class Config:
     max_pages: int = 60
     max_blocks_per_page: int = 40
     min_ocr_conf: float = 40.0
+    ocr_scale: float = 1.0
     font_path: str = str(ROOT / "assets/fonts/NotoNaskhArabic-Bold.ttf")
     font_regular: str = str(ROOT / "assets/fonts/NotoNaskhArabic-Regular.ttf")
     page_target_ratio: float = 1.45
@@ -64,6 +65,7 @@ class Config:
             max_pages=_env_int("MAX_PAGES", 60),
             max_blocks_per_page=_env_int("MAX_BLOCKS_PER_PAGE", 40),
             min_ocr_conf=_env_float("MIN_OCR_CONF", 40.0),
+            ocr_scale=_env_float("OCR_SCALE", 1.0),
             page_target_ratio=_env_float("PAGE_TARGET_RATIO", 1.45),
             workdir=Path(_env("WORKDIR", "/tmp/manhwa-bot")),
             proxy=_env("HTTP_PROXY_URL"),

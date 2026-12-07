@@ -99,16 +99,23 @@ def _safe_name(text: str) -> str:
 
 
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
-                 debug_dir: Path | None = None, verify: bool = False) -> list[Image.Image]:
+                 debug_dir: Path | None = None, verify: bool = False,
+                 stats: dict | None = None) -> list[Image.Image]:
     """Translate one page and return the PDF pages it cuts into."""
+    stats = stats if stats is not None else {}
+    _t0 = time.time()
     blocks = ocr.find_blocks(img, cfg)
+    stats["ocr"] = stats.get("ocr", 0.0) + (time.time() - _t0)
     blocks, skipped = _drop_credit_strips(img, blocks)
     if skipped:
         rep.skipped_credit += skipped
     rep.blocks += len(blocks)
     if blocks:
         texts = [b.text for b in blocks]
+        _t1 = time.time()
         arabic = translator.translate(texts)
+        stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
+        _t2 = time.time()
         for blk, ar in zip(blocks, arabic):
             if cfg.provider != "none" and not _ARABIC.search(ar or ""):
                 # garbled OCR (a stylised title, a logo, a sound effect) came back
@@ -123,6 +130,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                 rep.translated += 1
             else:
                 rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
+    stats["draw"] = stats.get("draw", 0.0) + (time.time() - _t2)
     if verify:
         rep.leftover_english.extend(f"p{number}: {t}" for t in leftover_english(img, cfg))
     if debug_dir:
@@ -131,7 +139,10 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         (debug_dir / f"page_{number:03d}_blocks.json").write_text(
             json.dumps([b.as_dict() for b in blocks], ensure_ascii=False, indent=1), "utf-8"
         )
-    return pdf.slice_strip(img, cfg.page_target_ratio)
+    _t3 = time.time()
+    pieces = pdf.slice_strip(img, cfg.page_target_ratio)
+    stats["slice"] = stats.get("slice", 0.0) + (time.time() - _t3)
+    return pieces
 
 
 def run(
@@ -190,8 +201,11 @@ def run(
     seen: dict[bytes, int] = {}
     used = 0
     total = len(sources)
+    timings: dict[str, float] = {"download": 0.0, "ocr": 0.0, "translate": 0.0,
+                                 "draw": 0.0, "slice": 0.0, "save": 0.0, "pdf": 0.0}
     try:
         for i, src in enumerate(sources, start=1):
+            _t = time.time()
             try:
                 if image_paths:
                     img = Image.open(src).convert("RGB")
@@ -214,21 +228,38 @@ def run(
                     continue
                 seen[thumb] = i
                 used += 1
-                for k, piece in enumerate(_render_page(img, cfg, translator, rep, used, debug_dir, verify)):
+                for k, piece in enumerate(_render_page(img, cfg, translator, rep, used, debug_dir, verify, timings)):
                     path = scratch / f"p{used:03d}_{k:02d}.jpg"
+                    _ts = time.time()
                     piece.convert("RGB").save(path, "JPEG", quality=88, optimize=False)
+                    timings["save"] += time.time() - _ts
                     piece.close()
                     page_files.append(path)
             finally:
                 img.close()
                 del img
+            timings["download"] += time.time() - _t
+            log.info(
+                "page %d/%d: download %.2f ocr %.2f translate %.2f draw %.2f slice %.2f",
+                i, total, timings["download"], timings["ocr"], timings["translate"],
+                timings["draw"], timings["slice"],
+            )
             if progress:
                 progress(i, total)
         rep.pages_used = used
         if not page_files:
             raise RuntimeError("no usable page images")
         rep.pages_in_pdf = len(page_files)
+        _tp = time.time()
         out = pdf.build_pdf_files(page_files, out_path)
+        timings["pdf"] = time.time() - _tp
+        log.info(
+            "chapter timings for %d strips: download %.1f ocr %.1f translate %.1f "
+            "draw %.1f slice %.1f save %.1f pdf %.1f (total %.1f)",
+            total, timings["download"], timings["ocr"], timings["translate"],
+            timings["draw"], timings["slice"], timings["save"], timings["pdf"],
+            time.time() - started,
+        )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
