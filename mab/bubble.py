@@ -156,8 +156,8 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
 
     if use_reach:
         # never let the paint wander further than the bubble's neighbourhood
-        m = max(6, int(0.30 * bw_s))
-        my = max(6, int(0.40 * bh_s))
+        m = max(12, int(0.75 * bw_s))
+        my = max(12, int(1.20 * bh_s))
         clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
         local = np.zeros_like(reach)
         local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
@@ -254,6 +254,46 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     )
     tb = (max(0, tb[0]), max(0, tb[1]), min(W, max(tb[0] + 20, tb[2])), min(H, max(tb[1] + 14, tb[3])))
     return out, tb, colour
+
+
+def same_light(img: Image.Image, a, b) -> bool:
+    """True when two text boxes sit in one connected light area, i.e. one bubble.
+
+    Two bubbles stacked close together are separated by the bubble outline and the
+    gutter between them, so the flood from the first never reaches the second.
+    """
+    W, H = img.size
+    x0 = max(0, min(a.x0, b.x0) - 60)
+    y0 = max(0, min(a.y0, b.y0) - 60)
+    x1 = min(W, max(a.x1, b.x1) + 60)
+    y1 = min(H, max(a.y1, b.y1) + 60)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    crop = img.crop((x0, y0, x1, y1))
+    scale = max(1.0, max(crop.size) / WORK_DIM)
+    small = crop.resize((max(1, int(crop.width / scale)), max(1, int(crop.height / scale))), Image.BILINEAR)
+    arr = np.asarray(small).astype(np.int16)
+    gray = arr.mean(axis=2)
+    sat = arr.max(axis=2) - arr.min(axis=2)
+    light = (gray > LIGHT) & (sat < MAX_SAT)
+    if not light.any():
+        return False
+
+    def seed_in(box):
+        sb = (int((box.x0 - x0) / scale), int((box.y0 - y0) / scale),
+              int((box.x1 - x0) / scale), int((box.y1 - y0) / scale))
+        sb = (max(0, sb[0]), max(0, sb[1]), min(light.shape[1], max(sb[0] + 1, sb[2])),
+              min(light.shape[0], max(sb[1] + 1, sb[3])))
+        return _seed_near(light, sb)
+
+    sa = seed_in(a)
+    if sa is None:
+        return False
+    reach = _flood(light, sa)
+    sb = seed_in(b)
+    if sb is None:
+        return False
+    return bool(reach[sb[0], sb[1]])
 
 
 def debug_overlay(img: Image.Image, boxes: list[tuple[int, int, int, int]]) -> Image.Image:

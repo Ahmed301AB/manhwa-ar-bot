@@ -124,22 +124,30 @@ def _safe_name(text: str) -> str:
     return (text or "chapter")[:60].replace(" ", "_")
 
 
-def _merge_overlaps(blocks: list) -> list:
+def _merge_overlaps(blocks: list, img=None) -> list:
     """Join blocks that sit on top of each other into one block.
 
     OCR sometimes reads one bubble twice, a main block plus a sliver of the last
-    line. Translating them apart gives half a sentence and a second smear of
-    text, so they are merged and the model sees the whole line at once.
+    line, or splits the first line of a bubble into its own block. Translating
+    them apart gives half a sentence and a second smear of text, so they are
+    merged and the model sees the whole bubble at once. Two blocks are only
+    joined when the space between them is light, so two bubbles that merely sit
+    close together stay separate.
     """
     out: list = []
     for b in sorted(blocks, key=lambda b: (b.y0, b.x0)):
         for i, a in enumerate(out):
             ix = min(a.x1, b.x1) - max(a.x0, b.x0)
             iy = min(a.y1, b.y1) - max(a.y0, b.y0)
-            if ix <= 0 or iy <= 0:
-                continue
-            small = min((a.x1 - a.x0) * (a.y1 - a.y0), (b.x1 - b.x0) * (b.y1 - b.y0))
-            if small and (ix * iy) / small >= 0.6:
+            aw, ah = a.x1 - a.x0, a.y1 - a.y0
+            bw2, bh2 = b.x1 - b.x0, b.y1 - b.y0
+            small = min(aw * ah, bw2 * bh2)
+            overlap = (ix * iy) / small if (ix > 0 and iy > 0 and small) else 0.0
+            hor = ix / max(1, min(aw, bw2))
+            gap = max(0, max(a.y0, b.y0) - min(a.y1, b.y1))
+            stacked = (hor >= 0.5 and gap <= max(14, int(0.9 * min(ah, bh2)))
+                       and bubble.same_light(img, a, b))
+            if overlap >= 0.6 or stacked:
                 out[i] = ocr.Block(
                     lines=a.lines + b.lines,
                     x0=min(a.x0, b.x0), y0=min(a.y0, b.y0),
@@ -275,6 +283,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
     # under the real translation
     order = sorted(range(len(blocks)),
                    key=lambda i: -((blocks[i].x1 - blocks[i].x0) * (blocks[i].y1 - blocks[i].y0)))
+    jobs = []
     for i in order:
         blk, ar = blocks[i], arabic[i]
         cx, cy = (blk.x0 + blk.x1) // 2, (blk.y0 + blk.y1) // 2
@@ -313,6 +322,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
         painted.append(box)
         if ar.strip() == blk.text.strip():
             rep.untranslated.append(f"p{number}: {blk.text[:70]}")
+        jobs.append((blk, ar, box, colour))
+    # every cover is painted before any Arabic is drawn, so a second bubble's
+    # paint can never land on a translation already written
+    for blk, ar, box, colour in jobs:
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         if render.draw_arabic(img, box, ar, cfg.font_path, colour):
             rep.translated += 1
@@ -384,7 +397,7 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
                 x1=x0 + b.x1 // 3, y1=y0 + b.y1 // 3,
                 conf=b.conf, words=b.words,
             ))
-    blocks = _drop_nested(_merge_overlaps(blocks))
+    blocks = _drop_nested(_merge_overlaps(blocks, img_orig))
     log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
 
@@ -403,7 +416,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     blocks, skipped = _drop_credit_strips(img, blocks)
     if skipped:
         rep.skipped_credit += skipped
-    blocks = _drop_nested(_merge_overlaps(blocks))
+    blocks = _drop_nested(_merge_overlaps(blocks, img))
     rep.blocks += len(blocks)
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     painted: list[tuple[int, int, int, int]] = []
