@@ -217,8 +217,31 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         ys, xs = np.where(fill)
         text_box_small = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
 
+    # The OCR box hugs the glyphs it read, so a descender, a comma or the
+    # antialiased edge of a stroke can sit outside it; with only a soft mask edge
+    # there, those fragments survive as grey ghost lettering under the Arabic.
+    # So the paint takes in every dark pixel near the text, inside the area we are
+    # allowed to paint, and the soft edge starts outside the ink, never on it.
+    allowed = np.zeros_like(light)
+    if use_reach:
+        ys, xs = np.where(local)
+        allowed[max(0, ys.min() + 3) : max(0, ys.max() - 2), max(0, xs.min() + 3) : max(0, xs.max() - 2)] = True
+    elif panel is not None:
+        allowed[panel[1] + 3 : max(panel[1] + 4, panel[3] - 2), panel[0] + 3 : max(panel[0] + 4, panel[2] - 2)] = True
+    if allowed.any():
+        dark = gray < 150
+        gx = max(4, int(0.20 * bw_s))
+        gy = max(4, int(0.40 * bh_s))
+        near = np.zeros_like(light)
+        near[max(0, blk[1] - gy) : min(sh, blk[3] + gy), max(0, blk[0] - gx) : min(sw, blk[2] + gx)] = True
+        fill |= _dilate(dark & near & allowed, 2)
+
     mask = Image.fromarray((fill * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
-    mask = mask.filter(ImageFilter.GaussianBlur(1.1))  # soft edge so it blends with the art
+    # a solid core past the painted area so the blurred edge cannot fall on a
+    # stroke of the original lettering
+    core = max(2, int(0.006 * max(cw, ch)))
+    mask = mask.filter(ImageFilter.MaxFilter(core * 2 + 1))
+    mask = mask.filter(ImageFilter.GaussianBlur(1.0))  # soft edge so it blends with the art
     solid = Image.new("RGB", (cw, ch), colour)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
