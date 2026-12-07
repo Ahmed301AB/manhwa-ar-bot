@@ -92,7 +92,8 @@ def _is_sfx(text: str) -> bool:
     if _KOREAN.search(t):
         return True
     letters = "".join(ch for ch in t if ch.isalpha())
-    if len(letters) <= 2:
+    # "NO!" and "HUH?" are dialogue: keep them, only bare scraps are left alone
+    if len(letters) <= 2 and not t.endswith(("!", "?", "...")):
         return True
     if len(letters) < 0.5 * len(t.replace(" ", "")):
         return True  # mostly punctuation and symbols, not words
