@@ -155,9 +155,12 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             use_reach = True
 
     if use_reach:
-        # never let the paint wander further than the bubble's neighbourhood
-        m = max(12, int(0.75 * bw_s))
-        my = max(12, int(1.20 * bh_s))
+        # never let the paint wander further than the bubble's neighbourhood.
+        # A shout bubble can hold three lines of lettering while OCR reads only
+        # one, so the window has to reach the rest of the bubble or the leftover
+        # English shows under the Arabic.
+        m = max(12, int(1.50 * bw_s))
+        my = max(12, int(2.60 * bh_s))
         clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
         local = np.zeros_like(reach)
         local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
