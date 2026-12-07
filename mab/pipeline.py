@@ -84,7 +84,9 @@ def _is_sfx(text: str, height: int = 0) -> bool:
 
     A clean untouched SFX reads fine; a grey box with two stray letters in it does
     not. Anything short, symbol-heavy, Korean, or a single word with no sentence
-    around it is left alone.
+    around it is left alone. A line with several real words is dialogue, and the
+    noise rules below never take it away: OCR reads "?" as "2" and a shout as
+    "SHOO OFF", and neither makes a sentence a sound effect.
     """
     t = (text or "").strip()
     if len(t) <= 2:
@@ -92,14 +94,18 @@ def _is_sfx(text: str, height: int = 0) -> bool:
     if _KOREAN.search(t):
         return True
     letters = "".join(ch for ch in t if ch.isalpha())
+    long_words = [w for w in re.findall(r"[A-Za-z]+", t) if len(w) >= 3]
+    if len(long_words) >= 3 and len(letters) >= 15:
+        return False  # a real line of dialogue, whatever noise it carries
     # "NO!" and "HUH?" are dialogue: keep them, only bare scraps are left alone
     if len(letters) <= 2 and not t.endswith(("!", "?", "...")):
         return True
     if len(letters) < 0.5 * len(t.replace(" ", "")):
         return True  # mostly punctuation and symbols, not words
     # "Mm As AAA" and "SS SS SSS" are the OCR reading of a sound effect; the
-    # model turns them into nonsense Arabic, so they are left as drawn
-    if re.search(r"(.)\1\1", letters):
+    # model turns them into nonsense Arabic, so they are left as drawn. Check
+    # inside words: "SHOO OFF" has a triple letter but is still dialogue.
+    if re.search(r"([A-Za-z])\1\1", t):
         return True
     # a letter glued to a digit ("W4") or a stray bracket is a stroke of the
     # art read as a word, never a line of dialogue
