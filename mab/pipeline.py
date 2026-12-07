@@ -96,6 +96,13 @@ def _is_sfx(text: str) -> bool:
         return True
     if len(letters) < 0.5 * len(t.replace(" ", "")):
         return True  # mostly punctuation and symbols, not words
+    # "Mm As AAA" and "SS SS SSS" are the OCR reading of a sound effect; the
+    # model turns them into nonsense Arabic, so they are left as drawn
+    if re.search(r"(.)\1\1", letters):
+        return True
+    # a single three-letter token is OCR noise ("fir"), unless it is shouted
+    if len(t.split()) == 1 and len(letters) <= 3 and not t.endswith(("!", "?", "...")):
+        return True
     return False
 
 
