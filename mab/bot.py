@@ -28,8 +28,8 @@ HELP = """أهلاً 👋
 ابعتلي لينك شابتر أو رقم الشابتر وأنا أرجّعلك الفصل بالعربي في PDF.
 
 أمثلة:
-• لينك: https://toongod.one/read/rust/en/chapter-52
-• رقم: 52 (بيعتمد على السيريس اللي في الإعدادات)
+• لينك: https://www.mgeko.cc/reader/en/rust-chapter-21-eng-li/
+• رقم: 21 (بيعتمد على السيريس اللي في الإعدادات)
 • لو الموقع رافض يفتح: ابعتلي صور صفحات الفصل نفسها، وأنا أشتغل عليها.
 
 أوامر:
@@ -227,6 +227,14 @@ class Bot:
             name = re.sub(r"[^\w\-]+", "_", (rep.title or "chapter"))[:50] or "chapter"
             final = Path(self.cfg.workdir) / f"{name}_ar.pdf"
             Path(rep.pdf_path).rename(final)
+            size_mb = final.stat().st_size / (1024 * 1024)
+            if size_mb > 45:
+                self.edit(
+                    chat_id, message_id,
+                    f"الفصل طلع كبير أوي ({size_mb:.0f} ميجا) وتليجرام مش هيقبل يبعته.\n"
+                    "ابعتلي رقم صفحة أو مدى صفحات (مثلاً 1-20) وأنا أعملك الجزء ده.",
+                )
+                return
             caption = (
                 f"✅ خلصت: {html.escape(rep.title or 'الشابتر')}\n"
                 f"{html.escape(rep.summary_ar())}\n"

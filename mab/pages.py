@@ -42,6 +42,10 @@ def _download_one(url: str, cfg, referer: str | None) -> Image.Image:
     raise FetchError(f"could not download page image: {last}")
 
 
+# one page at a time, for callers that cannot hold a whole chapter in memory
+download_one = _download_one
+
+
 def download_pages(urls: list[str], cfg, referer: str | None = None, workers: int = 4) -> tuple[list[Page], list[str]]:
     """Download in order, keeping the order the page listed them in."""
     results: dict[int, Image.Image] = {}

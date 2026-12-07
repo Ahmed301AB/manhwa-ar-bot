@@ -92,7 +92,7 @@ Change these lines (no quotes around the values):
 TELEGRAM_BOT_TOKEN=123456:ABC-your-token
 TRANSLATE_PROVIDER=gemini
 GEMINI_API_KEY=AIza...your-key
-DEFAULT_SERIES_URL=https://toongod.one/webtoon/rust
+DEFAULT_SERIES_URL=https://www.mgeko.cc/manga/rust/
 ```
 
 Save with `Ctrl+O`, `Enter`, then exit with `Ctrl+X`.
@@ -179,10 +179,10 @@ down), a small VPS, or a Raspberry Pi at home. Nothing in the code changes: same
 
 ```bash
 # whole chapter from a link
-python -m mab.cli --url "https://toongod.one/read/rust/en/chapter-52" --out out.pdf --verify
+python -m mab.cli --url "https://www.mgeko.cc/reader/en/rust-chapter-21-eng-li/" --out out.pdf --verify
 
 # only the first 3 pages, keeping every processed page for inspection
-python -m mab.cli --url "https://toongod.one/read/rust/en/chapter-52" --out out.pdf --pages 1-3 --debug-dir ./debug
+python -m mab.cli --url "https://www.mgeko.cc/reader/en/rust-chapter-21-eng-li/" --out out.pdf --pages 1-3 --debug-dir ./debug
 
 # images you already have on the phone or disk
 python -m mab.cli --images ~/storage/downloads/chapter --out out.pdf --verify

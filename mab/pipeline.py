@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import bubble, fetch, ocr, pdf, render
-from .pages import Page, download_pages, filter_pages
+from .pages import Page, download_one, filter_pages, is_ad_strip
 from .translate import Translator
 
 log = logging.getLogger(__name__)
@@ -97,54 +98,40 @@ def _safe_name(text: str) -> str:
     return (text or "chapter")[:60].replace(" ", "_")
 
 
-def translate_page_images(
-    pages: list[Page],
-    cfg,
-    translator: Translator,
-    progress=None,
-    debug_dir: Path | None = None,
-    report: Report | None = None,
-    verify: bool = False,
-) -> tuple[list[Image.Image], Report]:
-    rep = report or Report()
-    out_pages: list[Image.Image] = []
-    total = len(pages)
-    for i, page in enumerate(pages, start=1):
-        img = page.image.copy()
-        blocks = ocr.find_blocks(img, cfg)
-        blocks, skipped = _drop_credit_strips(img, blocks)
-        if skipped:
-            rep.skipped_credit += skipped
-        rep.blocks += len(blocks)
-        if blocks:
-            texts = [b.text for b in blocks]
-            arabic = translator.translate(texts)
-            for blk, ar in zip(blocks, arabic):
-                if cfg.provider != "none" and not _ARABIC.search(ar or ""):
-                    # garbled OCR (a stylised title, a logo, a sound effect) came
-                    # back with no Arabic at all: leave the artwork untouched
-                    # rather than paint the bubble and write empty boxes in it
-                    rep.skipped_no_arabic += 1
-                    continue
-                img, box, colour = bubble.cover(img, blk)
-                if ar.strip() == blk.text.strip():
-                    rep.untranslated.append(f"p{i}: {blk.text[:70]}")
-                if render.draw_arabic(img, box, ar, cfg.font_path, colour):
-                    rep.translated += 1
-                else:
-                    rep.draw_failures.append(f"p{i}: {blk.text[:50]} -> {ar[:50]}")
-        if verify:
-            rep.leftover_english.extend(f"p{i}: {t}" for t in leftover_english(img, cfg))
-        out_pages.extend(pdf.slice_strip(img, cfg.page_target_ratio))
-        if debug_dir:
-            debug_dir.mkdir(parents=True, exist_ok=True)
-            img.save(debug_dir / f"page_{i:03d}_ar.png")
-            (debug_dir / f"page_{i:03d}_blocks.json").write_text(
-                json.dumps([b.as_dict() for b in blocks], ensure_ascii=False, indent=1), "utf-8"
-            )
-        if progress:
-            progress(i, total)
-    return out_pages, rep
+def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
+                 debug_dir: Path | None = None, verify: bool = False) -> list[Image.Image]:
+    """Translate one page and return the PDF pages it cuts into."""
+    blocks = ocr.find_blocks(img, cfg)
+    blocks, skipped = _drop_credit_strips(img, blocks)
+    if skipped:
+        rep.skipped_credit += skipped
+    rep.blocks += len(blocks)
+    if blocks:
+        texts = [b.text for b in blocks]
+        arabic = translator.translate(texts)
+        for blk, ar in zip(blocks, arabic):
+            if cfg.provider != "none" and not _ARABIC.search(ar or ""):
+                # garbled OCR (a stylised title, a logo, a sound effect) came back
+                # with no Arabic at all: leave the artwork untouched rather than
+                # paint the bubble and write empty boxes in it
+                rep.skipped_no_arabic += 1
+                continue
+            img, box, colour = bubble.cover(img, blk)
+            if ar.strip() == blk.text.strip():
+                rep.untranslated.append(f"p{number}: {blk.text[:70]}")
+            if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+                rep.translated += 1
+            else:
+                rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
+    if verify:
+        rep.leftover_english.extend(f"p{number}: {t}" for t in leftover_english(img, cfg))
+    if debug_dir:
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        img.save(debug_dir / f"page_{number:03d}_ar.png")
+        (debug_dir / f"page_{number:03d}_blocks.json").write_text(
+            json.dumps([b.as_dict() for b in blocks], ensure_ascii=False, indent=1), "utf-8"
+        )
+    return pdf.slice_strip(img, cfg.page_target_ratio)
 
 
 def run(
@@ -158,6 +145,12 @@ def run(
     page_range: str | None = None,
     verify: bool = False,
 ) -> Report:
+    """Fetch, translate and write a chapter one page at a time.
+
+    A whole chapter is never held in memory: each page is downloaded, translated
+    and written to a scratch file, and the PDF is assembled from those files at
+    the end. That is what keeps a 60-page chapter inside a small free instance.
+    """
     from .config import Config
 
     cfg = cfg or Config.load()
@@ -165,12 +158,11 @@ def run(
     rep = Report(provider=cfg.provider)
     out_path = Path(out_path or (cfg.workdir / "chapter_ar.pdf"))
 
+    referer = None
     if image_paths:
-        images = [Image.open(p).convert("RGB") for p in image_paths]
-        pages = [Page(i, p, im, im.width, im.height) for i, (p, im) in enumerate(zip(image_paths, images))]
-        rep.notes.append(f"{len(pages)} صور مرفوعة")
+        sources = [str(p) for p in image_paths]
+        rep.notes.append(f"{len(sources)} صور مرفوعة")
     else:
-        chapter_url = source
         if image_urls:
             chapter = fetch.Chapter(url=source or "uploaded", title="", image_urls=image_urls)
         else:
@@ -179,29 +171,67 @@ def run(
         rep.title = chapter.title
         rep.chapter_url = chapter.url
         rep.notes.extend(chapter.notes)
-        pages, errors = download_pages(chapter.image_urls, cfg, referer=chapter.url)
-        rep.pages_downloaded = len(pages)
-        if errors:
-            rep.notes.append(f"{len(errors)} صورة مش راضية تنزل")
-
-    pages, dropped = filter_pages(pages)
-    rep.dropped = dropped
-    if not pages:
-        raise RuntimeError("no usable page images")
+        sources = list(chapter.image_urls)[: max(1, int(cfg.max_pages))]
+        referer = chapter.url
 
     if page_range:
         lo, _, hi = page_range.partition("-")
         lo_i, hi_i = int(lo) - 1, int(hi or lo)
-        pages = pages[lo_i:hi_i]
+        sources = sources[lo_i:hi_i]
 
-    rep.pages_used = len(pages)
+    rep.pages_downloaded = len(sources)
     if not rep.title:
         rep.title = f"chapter_{int(time.time())}"
 
     translator = Translator(cfg)
-    pdf_pages, rep = translate_page_images(pages, cfg, translator, progress, debug_dir, rep, verify)
-    rep.pages_in_pdf = len(pdf_pages)
-    out = pdf.build_pdf(pdf_pages, out_path)
+    scratch = Path(cfg.workdir) / f"pages_{int(time.time() * 1000)}"
+    scratch.mkdir(parents=True, exist_ok=True)
+    page_files: list[Path] = []
+    seen: dict[bytes, int] = {}
+    used = 0
+    total = len(sources)
+    try:
+        for i, src in enumerate(sources, start=1):
+            try:
+                if image_paths:
+                    img = Image.open(src).convert("RGB")
+                else:
+                    img = download_one(src, cfg, referer)
+            except Exception as exc:  # noqa: BLE001
+                rep.notes.append(f"صورة {i} مش راضية تنزل: {str(exc)[:80]}")
+                if progress:
+                    progress(i, total)
+                continue
+            try:
+                probe = Page(i - 1, str(src), img, img.width, img.height)
+                reason = is_ad_strip(probe)
+                if reason:
+                    rep.dropped.append(f"page {i} ({src}): {reason}")
+                    continue
+                thumb = img.resize((16, 16)).convert("L").tobytes()
+                if thumb in seen:
+                    rep.dropped.append(f"page {i} ({src}): duplicate of page {seen[thumb]}")
+                    continue
+                seen[thumb] = i
+                used += 1
+                for k, piece in enumerate(_render_page(img, cfg, translator, rep, used, debug_dir, verify)):
+                    path = scratch / f"p{used:03d}_{k:02d}.jpg"
+                    piece.convert("RGB").save(path, "JPEG", quality=88, optimize=False)
+                    piece.close()
+                    page_files.append(path)
+            finally:
+                img.close()
+                del img
+            if progress:
+                progress(i, total)
+        rep.pages_used = used
+        if not page_files:
+            raise RuntimeError("no usable page images")
+        rep.pages_in_pdf = len(page_files)
+        out = pdf.build_pdf_files(page_files, out_path)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
     rep.pdf_path = str(out)
     rep.pdf_bytes = out.stat().st_size
     rep.seconds = round(time.time() - started, 1)

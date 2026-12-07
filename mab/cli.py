@@ -1,6 +1,6 @@
 """Local test command.
 
-  python -m mab.cli --url https://toongod.one/read/rust/en/chapter-52 --out /downloads/rust52.pdf
+  python -m mab.cli --url https://www.mgeko.cc/reader/en/rust-chapter-21-eng-li/ --out /downloads/rust52.pdf
   python -m mab.cli --images /downloads/myimages --out out.pdf
   python -m mab.cli --url ... --pages 1-3 --debug-dir /tmp/dbg
 """

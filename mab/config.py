@@ -33,7 +33,7 @@ class Config:
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
-    default_series_url: str = "https://toongod.one/webtoon/rust"
+    default_series_url: str = "https://www.mgeko.cc/manga/rust/"
     max_pages: int = 60
     max_blocks_per_page: int = 40
     min_ocr_conf: float = 40.0
@@ -60,7 +60,7 @@ class Config:
             openai_base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
             openai_api_key=_env("OPENAI_API_KEY"),
             openai_model=_env("OPENAI_MODEL", "gpt-4o-mini"),
-            default_series_url=_env("DEFAULT_SERIES_URL", "https://toongod.one/webtoon/rust"),
+            default_series_url=_env("DEFAULT_SERIES_URL", "https://www.mgeko.cc/manga/rust/"),
             max_pages=_env_int("MAX_PAGES", 60),
             max_blocks_per_page=_env_int("MAX_BLOCKS_PER_PAGE", 40),
             min_ocr_conf=_env_float("MIN_OCR_CONF", 40.0),
