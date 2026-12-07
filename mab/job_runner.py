@@ -128,6 +128,9 @@ def main() -> int:
              len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else "?")
 
     started = time.time()
+    # say something the second we start: the runner is cold, and two minutes of
+    # silence while tesseract installs reads as broken
+    chat.edit("⏳ استلمت الشابتر، بجهّز السيرفر السريع وأبدأ الترجمة…")
     last = {"pct": -1, "at": 0.0}
 
     def progress(i, total):
