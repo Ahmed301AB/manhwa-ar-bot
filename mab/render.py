@@ -62,8 +62,21 @@ def sanitize(text: str) -> str:
         # inside an Arabic line comes out as empty boxes: drop it and keep the
         # Arabic, which is what the reader needs
         cleaned = re.sub(r"[A-Za-z]+", " ", cleaned)
+    # a handful of spellings the model drops the hamza or the alef from; fixing
+    # them here keeps the page in proper MSA without another model round
+    for wrong, right in _SPELLING:
+        cleaned = re.sub(r"(?<![\u0621-\u064A])" + wrong + r"(?![\u0621-\u064A])", right, cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+_SPELLING = [
+    ("انك", "أنك"), ("انه", "أنه"), ("انها", "أنها"), ("انهم", "أنهم"),
+    ("انا", "أنا"), ("انت", "أنت"), ("انتم", "أنتم"),
+    ("الى", "إلى"), ("الا", "إلا"), ("اول", "أول"), ("اخر", "آخر"),
+    ("لدلك", "لذلك"), ("هاذا", "هذا"), ("هاذه", "هذه"), ("هؤلاء", "هؤلاء"),
+    ("مسؤل", "مسؤول"), ("شئ", "شيء"), ("بأذن", "بإذن"), ("اذن", "إذن"),
+    ("اكثر", "أكثر"), ("اهم", "أهم"), ("افضل", "أفضل"), ("اجل", "أجل"),
+    ("ايضا", "أيضًا"), ("اي", "أي"), ("امام", "أمام"), ("امر", "أمر"),
+]
 LINE_SPACING = 1.32
 
 
