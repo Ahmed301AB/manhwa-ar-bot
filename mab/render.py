@@ -188,6 +188,20 @@ def fit(
     return None
 
 
+def fits_readably(text: str, font_path: str, box: tuple[int, int, int, int], min_size: int = 10) -> bool:
+    """True when `text` can be lettered at a size a reader can actually read.
+
+    A block that only fits at a few pixels would replace the original lettering
+    with a smear, which is worse than leaving the page as the artist drew it.
+    """
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    if w < 24 or h < 14:
+        return False
+    scratch = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    return fit(scratch, sanitize(text), font_path, w, h, min_size=min_size) is not None
+
+
 def draw_arabic(
     img,
     box: tuple[int, int, int, int],

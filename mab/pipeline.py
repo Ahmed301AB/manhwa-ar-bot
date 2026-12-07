@@ -135,13 +135,26 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     if skipped:
         rep.skipped_credit += skipped
     rep.blocks += len(blocks)
+    log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     if blocks:
         texts = [b.text for b in blocks]
         _t1 = time.time()
         arabic = translator.translate(texts)
         stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
         _t2 = time.time()
-        for blk, ar in zip(blocks, arabic):
+        # the biggest block wins a bubble: OCR sometimes splits one bubble into a
+        # main block plus a sliver, and lettering both would put a smear of tiny
+        # text under the real translation
+        order = sorted(range(len(blocks)),
+                       key=lambda i: -((blocks[i].x1 - blocks[i].x0) * (blocks[i].y1 - blocks[i].y0)))
+        painted: list[tuple[int, int, int, int]] = []
+        for i in order:
+            blk, ar = blocks[i], arabic[i]
+            cx, cy = (blk.x0 + blk.x1) // 2, (blk.y0 + blk.y1) // 2
+            if any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
+                rep.skipped_no_bubble += 1
+                log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
+                continue
             if cfg.provider != "none":
                 # decide before touching the art: a block we will not letter must
                 # be left exactly as drawn, never painted over and left empty
@@ -154,6 +167,15 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                     rep.skipped_no_arabic += 1
                     log.info("no usable arabic for %r", (blk.text or "")[:40])
                     continue
+            bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
+            if cfg.provider != "none" and not render.fits_readably(
+                ar, cfg.font_path,
+                (blk.x0 - int(0.18 * bw), blk.y0 - int(0.26 * bh),
+                 blk.x1 + int(0.18 * bw), blk.y1 + int(0.26 * bh)),
+            ):
+                rep.skipped_no_bubble += 1
+                log.info("too small to letter legibly, left as drawn: %r", (blk.text or "")[:40])
+                continue
             covered = bubble.cover(img, blk, strict=True)
             if covered is None:
                 # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
@@ -161,6 +183,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                 log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
                 continue
             img, box, colour = covered
+            painted.append(box)
             if ar.strip() == blk.text.strip():
                 rep.untranslated.append(f"p{number}: {blk.text[:70]}")
             if render.draw_arabic(img, box, ar, cfg.font_path, colour):
