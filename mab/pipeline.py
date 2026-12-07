@@ -101,6 +101,10 @@ def _is_sfx(text: str, height: int = 0) -> bool:
     # model turns them into nonsense Arabic, so they are left as drawn
     if re.search(r"(.)\1\1", letters):
         return True
+    # a letter glued to a digit ("W4") or a stray bracket is a stroke of the
+    # art read as a word, never a line of dialogue
+    if re.search(r"[A-Za-z]\d|\d[A-Za-z]", t) or re.search(r"[)\]}>|{]", t):
+        return True
     # a single three-letter token is OCR noise ("fir"), unless it is shouted
     if len(t.split()) == 1 and len(letters) <= 3 and not t.endswith(("!", "?", "...")):
         return True
@@ -309,6 +313,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
         if cfg.provider != "none":
             # decide before touching the art: a block we will not letter must be
             # left exactly as drawn, never painted over and left empty
+            if (blk.y1 - blk.y0) < 24 or (blk.x1 - blk.x0) < 34:
+                rep.skipped_sfx += 1
+                log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
+                continue
             if _is_sfx(blk.text, blk.y1 - blk.y0):
                 rep.skipped_sfx += 1
                 log.info("leave as drawn (sound effect): %r", blk.text[:40])
