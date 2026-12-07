@@ -140,7 +140,9 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             json.dumps([b.as_dict() for b in blocks], ensure_ascii=False, indent=1), "utf-8"
         )
     _t3 = time.time()
-    pieces = pdf.slice_strip(img, cfg.page_target_ratio)
+    # one strip is one page by default: the strip is the artist's own page, and
+    # cutting it invents page breaks that run through bubbles and art
+    pieces = pdf.slice_strip(img, cfg.page_target_ratio) if getattr(cfg, "slice_pages", False) else [img]
     stats["slice"] = stats.get("slice", 0.0) + (time.time() - _t3)
     return pieces
 

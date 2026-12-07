@@ -41,6 +41,7 @@ class Config:
     font_path: str = str(ROOT / "assets/fonts/NotoNaskhArabic-Bold.ttf")
     font_regular: str = str(ROOT / "assets/fonts/NotoNaskhArabic-Regular.ttf")
     page_target_ratio: float = 1.45
+    slice_pages: bool = False
     workdir: Path = Path("/tmp/manhwa-bot")
     proxy: str = ""
     # internal
@@ -67,6 +68,7 @@ class Config:
             min_ocr_conf=_env_float("MIN_OCR_CONF", 40.0),
             ocr_scale=_env_float("OCR_SCALE", 1.0),
             page_target_ratio=_env_float("PAGE_TARGET_RATIO", 1.45),
+            slice_pages=_env("SLICE_PAGES", "0").lower() in ("1", "true", "yes", "on"),
             workdir=Path(_env("WORKDIR", "/tmp/manhwa-bot")),
             proxy=_env("HTTP_PROXY_URL"),
         )
