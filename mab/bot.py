@@ -6,11 +6,13 @@ web host, or in Docker with no public URL, webhook or domain.
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 import re
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 
@@ -31,6 +33,8 @@ HELP = """أهلاً 👋
 • لو الموقع رافض يفتح: ابعتلي صور صفحات الفصل نفسها، وأنا أشتغل عليها.
 
 أوامر:
+/series  تشوف أو تغيّر السيريس بتاع الأرقام
+/series reset  ترجع للسيريس الافتراضي
 /help  الرسالة دي
 /images  صور الصفحات المترجمة لآخر شابتر
 /status  حالة الشغل
@@ -50,9 +54,72 @@ class Bot:
         self.album_lock = threading.Lock()
         self.busy = threading.Lock()
         self.last_images: dict[int, list[Path]] = {}
+        self.series_file = Path(cfg.workdir) / "series.json"
+        self.series = self._load_series()
         self.allowed = {
             int(x) for x in re.split(r"[,\s]+", os.environ.get("ALLOWED_CHAT_IDS", "").strip()) if x.strip().isdigit()
         }
+
+    # -------------------------------------------------------------------- series
+    def _load_series(self) -> dict[int, str]:
+        try:
+            raw = json.loads(self.series_file.read_text("utf-8"))
+            return {int(k): str(v) for k, v in raw.items() if str(v).startswith("http")}
+        except Exception:  # noqa: BLE001 - a missing or broken file just means "default"
+            return {}
+
+    def _save_series(self) -> None:
+        try:
+            self.series_file.parent.mkdir(parents=True, exist_ok=True)
+            self.series_file.write_text(
+                json.dumps({str(k): v for k, v in self.series.items()}, ensure_ascii=False), "utf-8"
+            )
+        except Exception as exc:  # noqa: BLE001 - the choice still works until a restart
+            log.warning("could not save series choice: %s", exc)
+
+    def series_for(self, chat_id: int) -> str:
+        return self.series.get(chat_id) or self.cfg.default_series_url
+
+    def cfg_for(self, chat_id: int):
+        """The config to use for this chat: its own series if it picked one."""
+        series = self.series.get(chat_id)
+        return replace(self.cfg, default_series_url=series) if series else self.cfg
+
+    def handle_series(self, chat_id: int, text: str) -> None:
+        arg = text[len("/series"):].strip()
+        if not arg:
+            mine = self.series.get(chat_id)
+            lines = ["السيريس اللي الأرقام بتتحسب عليه دلوقتي:"]
+            if not mine:
+                lines.append("(الافتراضي من الإعدادات)")
+            lines += [
+                f"<code>{html.escape(self.series_for(chat_id))}</code>",
+                "",
+                "لتغييره: /series وبعدها لينك صفحة السيريس",
+                "للرجوع للافتراضي: /series reset",
+            ]
+            self.send(chat_id, "\n".join(lines))
+            return
+        if arg.lower() in ("reset", "default", "الافتراضي"):
+            self.series.pop(chat_id, None)
+            self._save_series()
+            self.send(chat_id, f"رجعت للسيريس الافتراضي:\n<code>{html.escape(self.cfg.default_series_url)}</code>")
+            return
+        m = re.search(r"https?://\S+", arg)
+        if not m:
+            self.send(
+                chat_id,
+                "ابعتلي لينك صفحة السيريس بعد الأمر، مثال:\n"
+                "<code>/series https://www.mgeko.cc/manga/rust/</code>",
+            )
+            return
+        url = m.group(0).rstrip(").,")
+        self.series[chat_id] = url
+        self._save_series()
+        self.send(
+            chat_id,
+            f"تمام، من دلوقتي الأرقام هتتحسب على:\n<code>{html.escape(url)}</code>\n\nابعت رقم الشابتر.",
+        )
 
     # ------------------------------------------------------------------ telegram
     def call(self, method: str, timeout: int = 60, **params):
@@ -133,7 +200,7 @@ class Bot:
             rep: Report = run(
                 source=source,
                 image_paths=image_paths,
-                cfg=self.cfg,
+                cfg=self.cfg_for(chat_id),
                 out_path=Path(self.cfg.workdir) / f"chapter_{int(time.time())}.pdf",
                 progress=progress,
             )
@@ -179,6 +246,9 @@ class Bot:
 
         if text.startswith("/start") or text.startswith("/help"):
             self.send(chat_id, HELP)
+            return
+        if text.startswith("/series"):
+            self.handle_series(chat_id, text)
             return
         if text.startswith("/status"):
             self.send(chat_id, "شغال ✅" if self.busy.locked() else "فاضي وجاهز ✅")

@@ -120,7 +120,7 @@ def translate_page_images(
             texts = [b.text for b in blocks]
             arabic = translator.translate(texts)
             for blk, ar in zip(blocks, arabic):
-                if not _ARABIC.search(ar or ""):
+                if cfg.provider != "none" and not _ARABIC.search(ar or ""):
                     # garbled OCR (a stylised title, a logo, a sound effect) came
                     # back with no Arabic at all: leave the artwork untouched
                     # rather than paint the bubble and write empty boxes in it
