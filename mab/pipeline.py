@@ -191,8 +191,12 @@ def _merge_overlaps(blocks: list, img=None) -> list:
             overlap = (ix * iy) / small if (ix > 0 and iy > 0 and small) else 0.0
             hor = ix / max(1, min(aw, bw2))
             gap = max(0, max(a.y0, b.y0) - min(a.y1, b.y1))
+            # a gap of a few pixels is the leading of one bubble's own lines, not
+            # the space between two bubbles: the lettering of the upper line
+            # reaches into that band, so the light test would split a sentence
+            # and leave the model translating half of it ("We will take" alone).
             stacked = (hor >= 0.5 and gap <= max(14, int(0.9 * min(ah, bh2)))
-                       and bubble.same_light(img, a, b))
+                       and (gap <= 4 or bubble.same_light(img, a, b)))
             if overlap >= 0.6 or stacked:
                 out[i] = ocr.Block(
                     lines=a.lines + b.lines,

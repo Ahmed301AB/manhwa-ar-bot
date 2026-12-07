@@ -112,8 +112,12 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     W, H = img.size
     x0, y0, x1, y1 = block.box
     bw, bh = max(1, x1 - x0), max(1, y1 - y0)
-    pad_x = max(12, int(0.45 * bw))
-    pad_y = max(12, int(0.55 * bh))
+    # the window has to be roomy: a shout bubble can hold three lines while OCR
+    # reads only one, and anything outside the window can never be painted, so
+    # the rest of the English would stay under the Arabic. The flood stays inside
+    # the bubble outline, so a wider window cannot leak into a neighbour.
+    pad_x = max(12, int(0.90 * bw))
+    pad_y = max(12, int(1.60 * bh))
     win = (max(0, x0 - pad_x), max(0, y0 - pad_y), min(W, x1 + pad_x), min(H, y1 + pad_y))
 
     crop = img.crop(win)
@@ -151,7 +155,10 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         ys, xs = np.where(reach)
         r_area = (xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1)
         # the bubble has to be at least as big as the text and not run away
-        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 6.0 * bbox_area:
+        # a shout bubble holds three lines while OCR reads one, so its light
+        # region can be many times the text box; the paint is still bounded by
+        # the clip below, so a generous ceiling only helps reach the rest.
+        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 20.0 * bbox_area:
             use_reach = True
 
     if use_reach:
@@ -210,11 +217,21 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         ys, xs = np.where(local)
         inset_x = max(2, int(0.08 * (xs.max() - xs.min() + 1)))
         inset_y = max(2, int(0.06 * (ys.max() - ys.min() + 1)))
-        text_box_small = (
+        inner = (
             int(xs.min()) + inset_x,
             int(ys.min()) + inset_y,
             int(xs.max()) + 1 - inset_x,
             int(ys.max()) + 1 - inset_y,
+        )
+        # The paint covers the whole interior, but the Arabic is laid out around
+        # where the artist's lettering was: a bubble that holds three lines while
+        # OCR read one must not turn into one giant line across the whole bubble.
+        px, py = int(0.25 * bw_s), int(0.45 * bh_s)
+        text_box_small = (
+            max(inner[0], blk[0] - px),
+            max(inner[1], blk[1] - py),
+            min(inner[2], blk[2] + px),
+            min(inner[3], blk[3] + py),
         )
     else:
         ys, xs = np.where(fill)
