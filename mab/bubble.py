@@ -1,0 +1,177 @@
+"""Cover the English lettering.
+
+Filling only the text's own box leaves the bubble outline and the letters' tails
+visible, so the English still reads through. Instead we flood the bubble interior
+from the text and paint the whole interior, keeping the bubble's own shape.
+"""
+from __future__ import annotations
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+from .ocr import Block
+
+LIGHT = 165        # a bubble interior is a light, low-saturation area
+MAX_SAT = 55
+WORK_DIM = 220     # flood fill runs on a downscaled crop, then scales back up
+DILATE = 2
+
+
+def _flood(light: np.ndarray, seed: tuple[int, int]) -> np.ndarray:
+    reach = np.zeros_like(light)
+    sy, sx = seed
+    if not light[sy, sx]:
+        return reach
+    reach[sy, sx] = True
+    frontier = reach.copy()
+    for _ in range(max(light.shape) + 2):
+        grown = frontier.copy()
+        grown[1:, :] |= frontier[:-1, :]
+        grown[:-1, :] |= frontier[1:, :]
+        grown[:, 1:] |= frontier[:, :-1]
+        grown[:, :-1] |= frontier[:, 1:]
+        grown[1:, 1:] |= frontier[:-1, :-1]
+        grown[:-1, :-1] |= frontier[1:, 1:]
+        grown[1:, :-1] |= frontier[:-1, 1:]
+        grown[:-1, 1:] |= frontier[1:, :-1]
+        grown &= light
+        grown &= ~reach
+        if not grown.any():
+            break
+        reach |= grown
+        frontier = grown
+    return reach
+
+
+def _dilate(mask: np.ndarray, n: int = 1) -> np.ndarray:
+    out = mask.copy()
+    for _ in range(n):
+        g = out.copy()
+        g[1:, :] |= out[:-1, :]
+        g[:-1, :] |= out[1:, :]
+        g[:, 1:] |= out[:, :-1]
+        g[:, :-1] |= out[:, 1:]
+        out = g
+    return out
+
+
+def _seed_near(light: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, int] | None:
+    x0, y0, x1, y1 = box
+    sub = light[y0:y1, x0:x1]
+    pts = np.argwhere(sub)
+    if len(pts) == 0:
+        return None
+    cy, cx = (y0 + y1) / 2 - y0, (x0 + x1) / 2 - x0
+    d = ((pts[:, 0] - cy) ** 2 + (pts[:, 1] - cx) ** 2)
+    y, x = pts[int(np.argmin(d))]
+    return int(y0 + y), int(x0 + x)
+
+
+def cover(img: Image.Image, block: Block) -> tuple[Image.Image, tuple[int, int, int, int], tuple[int, int, int]]:
+    """Paint over one text block. Returns (image, box_for_arabic, background_colour)."""
+    W, H = img.size
+    x0, y0, x1, y1 = block.box
+    bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+    pad_x = max(12, int(0.45 * bw))
+    pad_y = max(12, int(0.55 * bh))
+    win = (max(0, x0 - pad_x), max(0, y0 - pad_y), min(W, x1 + pad_x), min(H, y1 + pad_y))
+
+    crop = img.crop(win)
+    cw, ch = crop.size
+    scale = max(1.0, max(cw, ch) / WORK_DIM)
+    small = crop.resize((max(1, int(cw / scale)), max(1, int(ch / scale))), Image.BILINEAR)
+    arr = np.asarray(small).astype(np.int16)
+    gray = arr.mean(axis=2)
+    sat = arr.max(axis=2) - arr.min(axis=2)
+    light = (gray > LIGHT) & (sat < MAX_SAT)
+
+    blk = (
+        int((x0 - win[0]) / scale),
+        int((y0 - win[1]) / scale),
+        int((x1 - win[0]) / scale),
+        int((y1 - win[1]) / scale),
+    )
+    sw, sh = small.size
+    blk = (
+        max(0, min(sw - 1, blk[0])),
+        max(0, min(sh - 1, blk[1])),
+        max(1, min(sw, blk[2])),
+        max(1, min(sh, blk[3])),
+    )
+    bw_s, bh_s = max(1, blk[2] - blk[0]), max(1, blk[3] - blk[1])
+    bbox_area = bw_s * bh_s
+
+    seed = _seed_near(light, blk)
+    reach = _flood(light, seed) if seed else np.zeros_like(light)
+
+    use_reach = False
+    if reach.any():
+        area = float(reach.sum())
+        ys, xs = np.where(reach)
+        r_area = (xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1)
+        # the bubble has to be at least as big as the text and not run away
+        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 6.0 * bbox_area:
+            use_reach = True
+
+    if use_reach:
+        # never let the paint wander further than the bubble's neighbourhood
+        m = max(6, int(0.30 * bw_s))
+        my = max(6, int(0.40 * bh_s))
+        clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
+        local = np.zeros_like(reach)
+        local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
+        if local.any():
+            fill = np.zeros_like(reach)
+            for r in range(clip[1], clip[3]):
+                cols = np.where(local[r])[0]
+                if len(cols):
+                    fill[r, cols.min() : cols.max() + 1] = True
+            vals = arr[local]
+            bright = vals[vals.mean(axis=1) > 205]
+            base = bright if len(bright) > max(0.15 * len(vals), 12) else vals
+            colour = tuple(int(v) for v in np.median(base, axis=0))
+        else:
+            use_reach = False
+
+    if not use_reach:
+        m = max(8, int(0.18 * bw_s))
+        my = max(6, int(0.26 * bh_s))
+        fill = np.zeros_like(light)
+        fill[
+            max(0, blk[1] - my) : min(sh, blk[3] + my),
+            max(0, blk[0] - m) : min(sw, blk[2] + m),
+        ] = True
+        ring = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
+        colour = tuple(int(v) for v in np.median(ring, axis=0))
+
+    if sum(colour) / 3 > 150:  # a light bubble reads as a clean white bubble
+        colour = tuple(min(255, int(c * 0.25 + 255 * 0.75)) for c in colour)
+
+    # the detected text box is always painted, whatever the mask found
+    fill[max(0, blk[1] - 1) : min(sh, blk[3] + 1), max(0, blk[0] - 1) : min(sw, blk[2] + 1)] = True
+    fill = _dilate(fill, DILATE)
+    ys, xs = np.where(fill)
+    text_box_small = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+    mask = Image.fromarray((fill * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
+    mask = mask.filter(ImageFilter.GaussianBlur(1.1))  # soft edge so it blends with the art
+    solid = Image.new("RGB", (cw, ch), colour)
+    out = img.copy()
+    out.paste(solid, (win[0], win[1]), mask)
+
+    tb = (
+        win[0] + int(text_box_small[0] * scale) + 3,
+        win[1] + int(text_box_small[1] * scale) + 3,
+        win[0] + int(text_box_small[2] * scale) - 3,
+        win[1] + int(text_box_small[3] * scale) - 3,
+    )
+    tb = (max(0, tb[0]), max(0, tb[1]), min(W, max(tb[0] + 20, tb[2])), min(H, max(tb[1] + 14, tb[3])))
+    return out, tb, colour
+
+
+def debug_overlay(img: Image.Image, boxes: list[tuple[int, int, int, int]]) -> Image.Image:
+    out = img.copy()
+    d = ImageDraw.Draw(out)
+    for b in boxes:
+        d.rectangle(b, outline=(255, 0, 0), width=3)
+    return out

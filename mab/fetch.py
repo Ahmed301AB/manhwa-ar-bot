@@ -1,0 +1,397 @@
+"""Generic chapter fetcher.
+
+Turn any chapter URL into an ordered list of page-image URLs, without knowing the site.
+
+How it works, in order:
+  1. download the page HTML
+  2. collect every image candidate: src, data-src, data-lazy-src, data-original,
+     srcset (largest entry), <source> tags, and images hidden inside <noscript>
+  3. keep the group of images that sit inside one "reader" container when the page
+     has one (class/id containing reader/chapter/page/viewer/reading...)
+  4. drop logos, icons, banners and ad slots by URL and by declared size
+  5. if the page has almost no images, look for the real reader page it links to
+     and try once more
+  6. fall back to regex over the raw HTML for JSON arrays of image URLs
+
+Site specific hints live in mab/sites.py and are only used as a last resort.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Iterable
+from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+IMG_ATTRS = [
+    "src",
+    "data-src",
+    "data-lazy-src",
+    "data-original",
+    "data-url",
+    "data-image",
+    "data-echo",
+    "data-lazysrc",
+    "data-pagespeed-lazy-src",
+]
+SRCSET_ATTRS = ["srcset", "data-srcset", "data-lazy-srcset"]
+
+BAD_URL_TOKENS = (
+    "logo", "icon", "avatar", "banner", "sprite", "favicon", "emoji", "/ads/", "/ad/",
+    "adsense", "doubleclick", "googlesyndication", "adservice", "pixel", "placeholder",
+    "spacer", "1x1", "promo", "sponsor", "header", "footer", "social", "button",
+    "loading.gif", "loader", "no-image", "noimage", "blank.gif", "donate", "patreon",
+    "cover", "thumbnail", "thumb", "poster", "/covers/",
+)
+GOOD_URL_TOKENS = (
+    "chapter", "/ch", "page", "upload", "storage", "cdn", "/read/", "pages", "manga",
+    "webtoon", "comic", "/img/", "/images/", "/media/", "wp-content/uploads",
+)
+READER_HINT = re.compile(
+    r"(reader|chapter|reading|viewer|page-?image|comic|manga|webtoon|scroll|content|image)", re.I
+)
+CHAPTER_HREF = re.compile(
+    r"(chapter|chap|ch[-_. ]?\d|/ch/|episode|ep[-_. ]?\d|/read/)", re.I
+)
+NUM_IN_TEXT = re.compile(r"(?:chapter|chap|ch|episode|ep)\s*[-_.#]?\s*0*(\d+(?:\.\d+)?)", re.I)
+
+IMG_EXT = re.compile(r"\.(?:jpe?g|png|webp|gif|avif|bmp)(?:\?|#|$)", re.I)
+
+
+@dataclass
+class Candidate:
+    url: str
+    order: int
+    in_reader: bool = False
+    declared_small: bool = False
+    from_json: bool = False
+
+
+@dataclass
+class Chapter:
+    url: str
+    title: str
+    image_urls: list[str]
+    site: str = ""
+    notes: list[str] = field(default_factory=list)
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+# --------------------------------------------------------------------------- http
+
+
+def make_session(cfg) -> requests.Session:
+    s = requests.Session()
+    s.headers.update(
+        {
+            "User-Agent": cfg.user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Referer": "https://www.google.com/",
+        }
+    )
+    if cfg.proxy:
+        s.proxies.update({"http": cfg.proxy, "https": cfg.proxy})
+    return s
+
+
+def get_html(url: str, cfg, session: requests.Session | None = None, tries: int = 2) -> str:
+    s = session or make_session(cfg)
+    last = None
+    for attempt in range(tries):
+        try:
+            r = s.get(url, timeout=cfg.request_timeout, allow_redirects=True)
+            if r.status_code == 200 and r.text:
+                r.encoding = r.apparent_encoding or r.encoding
+                return r.text
+            last = FetchError(f"HTTP {r.status_code} from {urlparse(url).netloc}")
+            if r.status_code in (403, 429, 503) and attempt + 1 < tries:
+                # many CDNs answer a bare bot with 403 and a phone UA with the page
+                s.headers["User-Agent"] = (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+                )
+                continue
+            if r.status_code in (403, 429):
+                last = FetchError(
+                    f"{urlparse(url).netloc} refused the request (HTTP {r.status_code}). "
+                    "The site is blocking this server's IP address (often Cloudflare), "
+                    "not the bot's code."
+                )
+            break
+        except requests.RequestException as exc:
+            last = FetchError(f"could not reach {urlparse(url).netloc}: {exc}")
+    raise last or FetchError(f"could not fetch {url}")
+
+
+# ------------------------------------------------------------------- extraction
+
+
+def _best_from_srcset(value: str) -> str | None:
+    """srcset="a.jpg 480w, b.jpg 1200w" -> the widest entry."""
+    best, best_w = None, -1.0
+    for part in value.split(","):
+        bits = part.strip().split()
+        if not bits:
+            continue
+        url = bits[0]
+        w = 0.0
+        if len(bits) > 1:
+            m = re.match(r"([\d.]+)([wx])", bits[1])
+            if m:
+                w = float(m.group(1)) * (1000 if m.group(2) == "x" else 1)
+        if w > best_w:
+            best, best_w = url, w
+    return best
+
+
+def _is_small_by_attrs(tag) -> bool:
+    try:
+        w = int(str(tag.get("width", "")).rstrip("px") or 0)
+        h = int(str(tag.get("height", "")).rstrip("px") or 0)
+    except ValueError:
+        return False
+    return (0 < w <= 160) or (0 < h <= 160)
+
+
+def _score_url(url: str) -> int:
+    low = url.lower()
+    score = 0
+    for token in BAD_URL_TOKENS:
+        if token in low:
+            score -= 4
+    for token in GOOD_URL_TOKENS:
+        if token in low:
+            score += 2
+    if not IMG_EXT.search(low) and "format=" not in low:
+        score -= 1
+    return score
+
+
+def _reader_container(tag):
+    node = tag
+    for _ in range(8):
+        node = node.parent
+        if node is None:
+            return None
+        ident = " ".join(
+            [
+                " ".join(node.get("class") or []),
+                node.get("id") or "",
+                node.name or "",
+            ]
+        )
+        if READER_HINT.search(ident):
+            return node
+    return None
+
+
+def collect_candidates(html: str, base_url: str) -> list[Candidate]:
+    soup = BeautifulSoup(html, "lxml")
+    out: list[Candidate] = []
+    order = 0
+
+    def push(raw: str | None, tag=None, from_json=False):
+        nonlocal order
+        if not raw:
+            return
+        raw = raw.strip()
+        if not raw or raw.startswith("data:") or raw.startswith("blob:"):
+            return
+        if raw.startswith("//"):
+            raw = "https:" + raw
+        url = urljoin(base_url, raw)
+        if not url.startswith("http"):
+            return
+        order += 1
+        out.append(
+            Candidate(
+                url=url,
+                order=order,
+                in_reader=_reader_container(tag) is not None if tag is not None else False,
+                declared_small=_is_small_by_attrs(tag) if tag is not None else False,
+                from_json=from_json,
+            )
+        )
+
+    for tag in soup.find_all(["img", "source", "a"]):
+        for attr in IMG_ATTRS:
+            push(tag.get(attr), tag)
+        for attr in SRCSET_ATTRS:
+            push(_best_from_srcset(tag.get(attr) or ""), tag)
+
+    # images that a lazy-loader left inside <noscript>
+    for ns in soup.find_all("noscript"):
+        inner = BeautifulSoup(ns.decode_contents(), "lxml")
+        for tag in inner.find_all(["img", "source"]):
+            for attr in IMG_ATTRS:
+                push(tag.get(attr), tag)
+
+    # JSON blobs: "images": ["...jpg", ...] or "pages":[{...}]
+    for m in re.finditer(r'"(?:images?|pages?|pictures?|urls?)"\s*:\s*\[([^\]]{10,20000})\]', html):
+        for sm in re.finditer(r'["\'](https?://[^"\']+?\.(?:jpe?g|png|webp|avif))["\']', m.group(1), re.I):
+            push(sm.group(1), None, from_json=True)
+
+    return out
+
+
+def pick_pages(cands: Iterable[Candidate]) -> list[str]:
+    """Choose the ordered page images from all candidates."""
+    def blocked(url: str) -> bool:
+        low = url.lower()
+        # a bad token always wins: "asuracomic.net/images/logo.webp" contains "comic"
+        return any(t in low for t in BAD_URL_TOKENS)
+
+    cands = [c for c in cands if not c.declared_small and not blocked(c.url) and _score_url(c.url) >= 0]
+    if not cands:
+        return []
+
+    reader = [c for c in cands if c.in_reader]
+    pool = reader if len(reader) >= 3 else cands
+
+    # the biggest cluster of images that share a directory is the chapter
+    def key(c: Candidate) -> str:
+        p = urlparse(c.url)
+        return p.netloc + "/".join(p.path.split("/")[:-1])
+
+    groups: dict[str, list[Candidate]] = {}
+    for c in pool:
+        groups.setdefault(key(c), []).append(c)
+    if groups:
+        best = max(groups.values(), key=len)
+        if len(best) >= 3:
+            pool = best
+
+    seen, ordered = set(), []
+    for c in sorted(pool, key=lambda c: c.order):
+        if c.url in seen:
+            continue
+        seen.add(c.url)
+        ordered.append(c.url)
+    return ordered
+
+
+def find_chapter_links(html: str, base_url: str) -> list[tuple[str, str]]:
+    soup = BeautifulSoup(html, "lxml")
+    out = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        label = " ".join(a.get_text(" ", strip=True).split())[:80]
+        if CHAPTER_HREF.search(href) or CHAPTER_HREF.search(label):
+            out.append((label, urljoin(base_url, href)))
+    return out
+
+
+def _chapter_number(text: str) -> float | None:
+    m = NUM_IN_TEXT.search(text)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def page_title(html: str) -> str:
+    soup = BeautifulSoup(html, "lxml")
+    for tag, attr in (("meta", "og:title"), ("meta", "twitter:title")):
+        m = soup.find(tag, attrs={"property": attr}) or soup.find(tag, attrs={"name": attr})
+        if m and m.get("content"):
+            return m["content"].strip()
+    if soup.title and soup.title.string:
+        return soup.title.string.strip()
+    return ""
+
+
+# --------------------------------------------------------------------- public
+
+
+def fetch_chapter(url: str, cfg) -> Chapter:
+    session = make_session(cfg)
+    html = get_html(url, cfg, session)
+    title = page_title(html)
+    notes: list[str] = []
+
+    urls = pick_pages(collect_candidates(html, url))
+
+    if len(urls) < 3:
+        # maybe this is a series page, or the reader is one click away
+        for label, href in find_chapter_links(html, url)[:6]:
+            if href.rstrip("/") == url.rstrip("/"):
+                continue
+            try:
+                html2 = get_html(href, cfg, session)
+            except FetchError:
+                continue
+            urls2 = pick_pages(collect_candidates(html2, href))
+            if len(urls2) >= 3:
+                notes.append(f"chapter page found one click away: {href}")
+                url, title, urls = href, page_title(html2) or title, urls2
+                break
+
+    if len(urls) < 3:
+        from .sites import site_fallback
+
+        urls = site_fallback(url, html, cfg, session)
+        if urls:
+            notes.append("used a site specific hint to find the pages")
+
+    if len(urls) < 3:
+        raise FetchError(
+            "could not find page images on that link. Send the reader page itself "
+            "(the page where the chapter is displayed), or send the images to the bot."
+        )
+
+    return Chapter(url=url, title=title, image_urls=urls[: cfg.max_pages], site=urlparse(url).netloc, notes=notes)
+
+
+def resolve_input(text: str, cfg) -> str:
+    """Turn what the user typed into a chapter URL.
+
+    Accepts a chapter URL, a series URL plus a number, or just a number (which uses
+    DEFAULT_SERIES_URL).
+    """
+    text = text.strip()
+    m = re.search(r"https?://\S+", text)
+    number = _chapter_number(text)
+    if not m and text.replace(".", "").isdigit():
+        number = float(text)
+
+    if m:
+        url = m.group(0).rstrip(").,")
+        if number is None:
+            # a bare chapter link: trust it
+            return url
+        # a series link plus a number in the same message
+        try:
+            html = get_html(url, cfg)
+        except FetchError:
+            return url
+        links = find_chapter_links(html, url)
+        for label, href in links:
+            if _chapter_number(label) == number or _chapter_number(href) == number:
+                return href
+        return url
+
+    if number is None:
+        raise FetchError("send a chapter link, or a chapter number, or the images themselves")
+
+    series = cfg.default_series_url.strip()
+    if not series:
+        raise FetchError(
+            "no DEFAULT_SERIES_URL is set, so a bare chapter number has nothing to point at. "
+            "Send the full chapter link instead."
+        )
+    html = get_html(series, cfg)
+    for label, href in find_chapter_links(html, series):
+        if _chapter_number(label) == number or _chapter_number(href) == number:
+            return href
+    raise FetchError(f"chapter {number:g} is not linked from {series}")

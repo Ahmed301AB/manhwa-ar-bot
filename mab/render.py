@@ -1,0 +1,171 @@
+"""Write Arabic into the covered area, right to left, sized to fit."""
+from __future__ import annotations
+
+import logging
+import re
+
+from PIL import ImageDraw, ImageFont, features
+
+log = logging.getLogger(__name__)
+HAS_RAQM = features.check("raqm")
+try:  # optional: only needed on Pillow builds without libraqm
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+except Exception:  # noqa: BLE001
+    arabic_reshaper = None
+    get_display = None
+
+ARABIC_RANGE = re.compile(r"[\u0600-\u06FF]")
+
+# characters the bundled font can draw; anything else becomes tofu boxes
+_DISALLOWED = re.compile(
+    "[^"
+    "\u0600-\u06FF"   # Arabic
+    "\u0750-\u077F"
+    "\uFB50-\uFDFF"   # Arabic presentation forms
+    "\uFE70-\uFEFF"
+    "A-Za-z0-9"
+    " \u060C\u061B\u061F\u066A\u066B\u066C\u066D"  # Arabic punctuation
+    "!\?.,:;'\"\-()\[\]/&%#@*+=_|~$<>\u2026\u2013\u2014\u00AB\u00BB"
+    "]"
+)
+
+
+def sanitize(text: str) -> str:
+    """Drop characters the font has no glyph for (they would print as boxes)."""
+    cleaned = _DISALLOWED.sub("", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+LINE_SPACING = 1.32
+
+
+def _shape(text: str) -> str:
+    if HAS_RAQM:
+        return text
+    if arabic_reshaper and get_display and ARABIC_RANGE.search(text):
+        return get_display(arabic_reshaper.reshape(text))
+    return text
+
+
+def _draw_args() -> dict:
+    if HAS_RAQM:
+        return {"direction": "rtl", "language": "ar", "features": ["kern", "liga", "calt"]}
+    return {}
+
+
+def _measure(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> float:
+    return draw.textlength(_shape(text), font=font, **_draw_args())
+
+
+def _split_word(draw: ImageDraw.ImageDraw, word: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
+    """Last resort for one very long word: cut it where it stops fitting."""
+    parts = []
+    while word and _measure(draw, word, font) > width:
+        lo, hi = 1, len(word)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _measure(draw, word[:mid], font) <= width:
+                lo = mid
+            else:
+                hi = mid - 1
+        parts.append(word[:lo])
+        word = word[lo:]
+    if word:
+        parts.append(word)
+    return parts
+
+
+def wrap(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    width: int,
+    break_words: bool = False,
+) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines, cur = [], ""
+    for w in words:
+        trial = (cur + " " + w).strip()
+        if _measure(draw, trial, font) <= width:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+            cur = ""
+        if _measure(draw, w, font) > width:
+            if not break_words:
+                cur = w
+                continue
+            parts = _split_word(draw, w, font, width)
+            lines.extend(parts[:-1])
+            cur = parts[-1] if parts else ""
+        else:
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def fit(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font_path: str,
+    box_w: int,
+    box_h: int,
+    max_size: int = 72,
+    min_size: int = 13,
+) -> tuple[ImageFont.FreeTypeFont, list[str], int] | None:
+    size = max(min_size, min(max_size, int(box_h / LINE_SPACING)))
+    while size >= min_size:
+        font = ImageFont.truetype(font_path, size)
+        for break_words in (False, True):
+            lines = wrap(draw, text, font, box_w, break_words=break_words)
+            need_h = int(len(lines) * size * LINE_SPACING)
+            widest = max((_measure(draw, ln, font) for ln in lines), default=0)
+            if need_h <= box_h and widest <= box_w:
+                return font, lines, need_h
+        size -= 1
+    return None
+
+
+def draw_arabic(
+    img,
+    box: tuple[int, int, int, int],
+    text: str,
+    font_path: str,
+    bg: tuple[int, int, int],
+) -> bool:
+    """Draw `text` centred inside `box`. False when it could not be made to fit."""
+    x0, y0, x1, y1 = box
+    box_w, box_h = x1 - x0, y1 - y0
+    text = sanitize(text)
+    if box_w < 20 or box_h < 12 or not text.strip():
+        return False
+    draw = ImageDraw.Draw(img)
+    luma = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
+    fill = (18, 18, 18) if luma > 120 else (245, 245, 245)
+    fitted = fit(draw, text, font_path, box_w, box_h)
+    if fitted is None:
+        # last resort: allow the line to grow a little above and below the bubble
+        fitted = fit(draw, text, font_path, box_w, int(box_h * 1.3), min_size=9)
+    if fitted is None:
+        # nothing fits: write it at the smallest size rather than leave a blank bubble
+        font = ImageFont.truetype(font_path, 10)
+        lines = wrap(draw, text, font, box_w, break_words=True)
+        need_h = int(len(lines) * 10 * LINE_SPACING)
+    else:
+        font, lines, need_h = fitted
+    y = y0 + max(0, (box_h - need_h) // 2)
+    for line in lines:
+        draw.text(
+            ((x0 + x1) / 2, y),
+            _shape(line),
+            font=font,
+            fill=fill,
+            anchor="ma",
+            **_draw_args(),
+        )
+        y += int(font.size * LINE_SPACING)
+    return True

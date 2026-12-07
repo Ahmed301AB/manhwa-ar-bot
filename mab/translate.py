@@ -1,0 +1,261 @@
+"""Translation providers. English lettering in, Arabic out (MSA by default)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+
+import requests
+
+log = logging.getLogger(__name__)
+
+PROMPT_MSA = """You translate English comic and manhwa dialogue into clear Modern Standard Arabic (العربية الفصحى).
+
+Rules:
+- Write contemporary فصحى: correct, natural, and easy to read. No colloquial or dialect words (no عامية, no Egyptian or Levantine forms).
+- Keep each line short and punchy. It has to fit in a speech bubble, so aim for the same length as the English or shorter.
+- Keep character names in Arabic letters, unchanged.
+- Keep exclamation and question marks. Shouts and sound effects become short Arabic exclamations.
+- Never translate or transliterate URLs, domain names, file names, or Latin brand names: copy them exactly, in Latin letters.
+- Never add explanations, notes, romanisation or quotation marks around the result.
+- If a line is already Arabic, return it unchanged.
+
+You will receive a JSON array of strings. Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
+
+PROMPT_EGYPTIAN = """You translate English comic and manhwa dialogue into Egyptian colloquial Arabic (العامية المصرية) as it is spoken in Cairo.
+
+Rules:
+- Write natural spoken Egyptian Arabic. Never Modern Standard. Use words like: إيه، ليه، إزاي، مش، خلاص، بقى، كده، دلوقتي، عايز، حاجة، بجد، يا، بص، مفيش، لسه، كمان، أوي.
+- Keep each line short and punchy. It has to fit in a speech bubble, so aim for the same length as the English or shorter.
+- Keep character names in Arabic letters, unchanged.
+- Keep exclamation and question marks. Shouts and sound effects become short Arabic exclamations.
+- Never translate or transliterate URLs, domain names, file names, or Latin brand names: copy them exactly, in Latin letters.
+- Never add explanations, notes, romanisation or quotation marks around the result.
+- If a line is already Arabic, return it unchanged.
+
+You will receive a JSON array of strings. Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
+
+STYLES = {"msa": PROMPT_MSA, "fusha": PROMPT_MSA, "egyptian": PROMPT_EGYPTIAN, "masri": PROMPT_EGYPTIAN}
+
+MAX_CHARS = 2600
+
+
+def _clean(text: str) -> str:
+    text = text.strip()
+    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
+    return text
+
+
+def _parse_array(raw: str, expected: int) -> list[str] | None:
+    raw = _clean(raw)
+    for candidate in (raw, raw[raw.find("[") : raw.rfind("]") + 1] if "[" in raw else ""):
+        if not candidate:
+            continue
+        try:
+            val = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(val, list) and len(val) == expected and all(isinstance(v, str) for v in val):
+            return [v.strip() for v in val]
+    # last resort: one line per item
+    lines = [ln.strip(' -"') for ln in raw.splitlines() if ln.strip()]
+    if len(lines) == expected:
+        return lines
+    return None
+
+
+class Translator:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.provider = cfg.provider
+        self.cache_path = Path(cfg.workdir) / "cache" / "translations.json"
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache: dict[str, str] = {}
+        if self.cache_path.exists():
+            try:
+                self.cache = json.loads(self.cache_path.read_text("utf-8"))
+            except Exception:  # noqa: BLE001
+                self.cache = {}
+        self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
+        self.prompt = STYLES.get(self.style, PROMPT_MSA)
+        self.fallback_used = 0
+        self.session = requests.Session()
+        if cfg.proxy:
+            self.session.proxies.update({"http": cfg.proxy, "https": cfg.proxy})
+
+    # ------------------------------------------------------------------ cache
+    def _key(self, text: str) -> str:
+        model = self.cfg.gemini_model if self.provider == "gemini" else self.cfg.openai_model
+        raw = f"{self.provider}|{model}|{self.style}|{text}"
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    def _save_cache(self):
+        try:
+            self.cache_path.write_text(json.dumps(self.cache, ensure_ascii=False), "utf-8")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not write translation cache: %s", exc)
+
+    # -------------------------------------------------------------- providers
+    def _gemini(self, texts: list[str]) -> list[str]:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.cfg.gemini_model}:generateContent"
+        )
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": self.prompt + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
+            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 2048},
+        }
+        for attempt in range(4):
+            r = self.session.post(
+                url,
+                params={"key": self.cfg.gemini_api_key},
+                json=body,
+                timeout=90,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                try:
+                    raw = data["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError):
+                    raise RuntimeError(f"unexpected Gemini reply: {json.dumps(data)[:300]}")
+                parsed = _parse_array(raw, len(texts))
+                if parsed:
+                    return parsed
+                raise RuntimeError("Gemini did not return a usable JSON array")
+            if r.status_code in (429, 500, 503) and attempt < 3:
+                wait = 5 * (attempt + 1)
+                log.warning("gemini busy (%s), retrying in %ss", r.status_code, wait)
+                time.sleep(wait)
+                continue
+            if r.status_code in (401, 403):
+                raise RuntimeError(
+                    "Gemini rejected the API key (HTTP %s). Check GEMINI_API_KEY at aistudio.google.com/apikey."
+                    % r.status_code
+                )
+            if r.status_code == 404:
+                raise RuntimeError(
+                    f"model {self.cfg.gemini_model!r} not found for this key. Set GEMINI_MODEL to one "
+                    "from aistudio.google.com (for example gemini-2.5-flash)."
+                )
+            raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
+        raise RuntimeError("Gemini kept failing")
+
+    def _openai_like(self, texts: list[str], base: str, key: str, model: str) -> list[str]:
+        r = self.session.post(
+            base.rstrip("/") + "/chat/completions",
+            headers={"Authorization": f"Bearer {key}"} if key else {},
+            json={
+                "model": model,
+                "temperature": 0.35,
+                "messages": [
+                    {"role": "system", "content": self.prompt},
+                    {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+                ],
+            },
+            timeout=120,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"{base} error HTTP {r.status_code}: {r.text[:200]}")
+        raw = r.json()["choices"][0]["message"]["content"]
+        parsed = _parse_array(raw, len(texts))
+        if not parsed:
+            raise RuntimeError("the model did not return a usable JSON array")
+        return parsed
+
+    def _pollinations(self, texts: list[str]) -> list[str]:
+        last = None
+        for attempt in range(3):
+            try:
+                return self._openai_like(texts, "https://text.pollinations.ai/openai", "", "openai")
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                msg = str(exc)
+                wait = 50
+                m = re.search(r"after (\d+)s", msg)
+                if m:
+                    wait = int(m.group(1)) + 8
+                if "402" in msg or "429" in msg:
+                    log.warning("pollinations rate limit, waiting %ss", wait)
+                    time.sleep(wait)
+                    continue
+                raise
+        raise RuntimeError(f"pollinations kept failing: {last}")
+
+    def _google_free_one(self, text: str) -> str:
+        r = self.session.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "en", "tl": "ar", "dt": "t", "q": text},
+            timeout=40,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"google translate HTTP {r.status_code}")
+        data = r.json()
+        return "".join(part[0] for part in data[0] if part and part[0]).strip()
+
+    def _google_free(self, texts: list[str]) -> list[str]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            return list(pool.map(self._google_free_one, texts))
+
+    def _translate_chunk(self, texts: list[str]) -> list[str]:
+        if self.provider == "gemini":
+            return self._gemini(texts)
+        if self.provider == "pollinations":
+            return self._pollinations(texts)
+        if self.provider == "openai":
+            return self._openai_like(
+                texts, self.cfg.openai_base_url, self.cfg.openai_api_key, self.cfg.openai_model
+            )
+        if self.provider == "google_free":
+            return self._google_free(texts)
+        if self.provider == "none":
+            return list(texts)
+        raise RuntimeError(f"unknown provider {self.provider!r}")
+
+    # ------------------------------------------------------------------- api
+    def translate(self, texts: list[str]) -> list[str]:
+        """Translate a list of lines, preserving order. Failures fall back to the English."""
+        result = [""] * len(texts)
+        todo: list[tuple[int, str]] = []
+        for i, t in enumerate(texts):
+            key = self._key(t)
+            if key in self.cache:
+                result[i] = self.cache[key]
+            elif not t.strip():
+                result[i] = ""
+            else:
+                todo.append((i, t))
+
+        for start in range(0, len(todo), 20):
+            chunk = todo[start : start + 20]
+            lines = [t for _, t in chunk]
+            # keep each request small
+            while sum(len(x) for x in lines) > MAX_CHARS and len(lines) > 1:
+                lines = lines[: len(lines) // 2]
+            chunk = chunk[: len(lines)]
+            try:
+                translated = self._translate_chunk(lines)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("translation failed for %d lines: %s", len(lines), exc)
+                # a plain machine translation beats leaving English in the bubble
+                try:
+                    translated = self._google_free(lines)
+                    self.fallback_used += len(lines)
+                except Exception as exc2:  # noqa: BLE001
+                    log.warning("fallback translation also failed: %s", exc2)
+                    for i, t in chunk:
+                        result[i] = t
+                    continue
+            for (i, src), dst in zip(chunk, translated):
+                dst = dst.strip() or src
+                result[i] = dst
+                self.cache[self._key(src)] = dst
+            self._save_cache()
+            if self.provider in ("gemini", "pollinations", "openai"):
+                time.sleep(1.2)  # stay under free-tier rate limits
+        return result
