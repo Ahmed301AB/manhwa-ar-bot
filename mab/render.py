@@ -5,7 +5,7 @@ import logging
 import re
 from functools import lru_cache
 
-from PIL import ImageDraw, ImageFont, features
+from PIL import Image, ImageDraw, ImageFont, features
 
 log = logging.getLogger(__name__)
 HAS_RAQM = features.check("raqm")
