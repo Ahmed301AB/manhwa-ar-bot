@@ -79,6 +79,13 @@ def leftover_english(img: Image.Image, cfg) -> list[str]:
 _KOREAN = re.compile(r"[\uac00-\ud7a3\u3130-\u318f]")
 
 
+_ONE_WORD_LINES = {
+    "you", "yes", "no", "why", "who", "how", "what", "when", "run", "go",
+    "now", "hey", "huh", "ah", "oh", "hmm", "die", "wait", "stop", "sir",
+    "god", "damn", "ugh", "ha", "hmph", "tsk", "mom", "dad", "help", "out",
+}
+
+
 def _is_sfx(text: str, height: int = 0) -> bool:
     """True for sound effects and lettering that is not speech.
 
@@ -111,15 +118,19 @@ def _is_sfx(text: str, height: int = 0) -> bool:
     # art read as a word, never a line of dialogue
     if re.search(r"[A-Za-z]\d|\d[A-Za-z]", t) or re.search(r"[)\]}>|{]", t):
         return True
-    # a single three-letter token is OCR noise ("fir"), unless it is shouted
-    if len(t.split()) == 1 and len(letters) <= 3 and not t.endswith(("!", "?", "...")):
+    # a single three-letter token is OCR noise ("fir"), unless it is shouted or
+    # is a real word: a bubble holding only "YOU..." is dialogue, not a sound
+    if (len(t.split()) == 1 and len(letters) <= 3
+            and t.rstrip(". ").lower() not in _ONE_WORD_LINES
+            and not t.endswith(("!", "?", "..."))):
         return True
     # Korean lettering inside a white box is read as short Latin scraps with
     # random case ("Alt imi", "aN Ca pil") and the model answers with a
     # phonetic guess that prints as nonsense. The scanlation letters every
     # bubble in capitals, so lowercase in a small block means a misread sound
     # effect: leave it as drawn.
-    if height and height <= 70 and len(letters) <= 9 and any(ch.islower() for ch in t):
+    if (height and height <= 70 and len(letters) <= 9 and any(ch.islower() for ch in t)
+            and not any(w.lower() in _ONE_WORD_LINES for w in re.findall(r"[A-Za-z]+", t))):
         return True
     return False
 
