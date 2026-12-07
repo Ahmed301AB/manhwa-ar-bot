@@ -204,17 +204,16 @@ def draw_arabic(
     draw = ImageDraw.Draw(img)
     luma = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
     fill = (18, 18, 18) if luma > 120 else (245, 245, 245)
-    fitted = fit(draw, text, font_path, box_w, box_h)
+    fitted = fit(draw, text, font_path, box_w, box_h, min_size=6)
     if fitted is None:
-        # last resort: allow the line to grow a little above and below the bubble
-        fitted = fit(draw, text, font_path, box_w, int(box_h * 1.3), min_size=9)
-    if fitted is None:
-        # nothing fits: write it at the smallest size rather than leave a blank bubble
-        font = ImageFont.truetype(font_path, 10)
-        lines = wrap(draw, text, font, box_w, break_words=True)
-        need_h = int(len(lines) * 10 * LINE_SPACING)
-    else:
-        font, lines, need_h = fitted
+        # still too long: drop words from the end rather than spill over the art
+        words = text.split()
+        while len(words) > 1 and fitted is None:
+            words = words[:-1]
+            fitted = fit(draw, " ".join(words) + " \u2026", font_path, box_w, box_h, min_size=6)
+        if fitted is None:
+            return False
+    font, lines, need_h = fitted
     y = y0 + max(0, (box_h - need_h) // 2)
     for line in lines:
         draw.text(

@@ -145,15 +145,18 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                 # be left exactly as drawn, never painted over and left empty
                 if _is_sfx(blk.text):
                     rep.skipped_sfx += 1
+                    log.info("leave as drawn (sound effect): %r", blk.text[:40])
                     continue
                 ar = render.fit_for_bubble(render.drop_missing(ar or "", cfg.font_path))
                 if not ar:
                     rep.skipped_no_arabic += 1
+                    log.info("no usable arabic for %r", (blk.text or "")[:40])
                     continue
             covered = bubble.cover(img, blk, strict=True)
             if covered is None:
                 # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
                 rep.skipped_no_bubble += 1
+                log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
                 continue
             img, box, colour = covered
             if ar.strip() == blk.text.strip():
