@@ -167,6 +167,9 @@ class Translator:
                     continue
                 raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
             time.sleep(4)
+        # every model refused: stop paying the model walk on every batch of the
+        # chapter and let the caller move to another provider
+        self._gemini_down = True
         raise RuntimeError(f"Gemini kept failing: {last}")
 
     def _openai_like(self, texts: list[str], base: str, key: str, model: str) -> list[str]:
@@ -193,7 +196,7 @@ class Translator:
 
     def _pollinations(self, texts: list[str]) -> list[str]:
         last = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 return self._openai_like(texts, "https://text.pollinations.ai/openai", "", "openai")
             except Exception as exc:  # noqa: BLE001
@@ -204,6 +207,7 @@ class Translator:
                 if m:
                     wait = int(m.group(1)) + 8
                 if "402" in msg or "429" in msg:
+                    wait = min(wait, 15)
                     log.warning("pollinations rate limit, waiting %ss", wait)
                     time.sleep(wait)
                     continue
@@ -264,16 +268,24 @@ class Translator:
                 lines = lines[: len(lines) // 2]
             chunk = chunk[: len(lines)]
             translated = None
+            if self.provider == "gemini" and getattr(self, "_gemini_down", False):
+                try:
+                    translated = self._pollinations(lines)
+                    self.fallback_used += len(lines)
+                except Exception as exc0:  # noqa: BLE001
+                    log.warning("pollinations after gemini: %s", exc0)
             try:
-                translated = self._translate_chunk(lines)
+                if translated is None:
+                    translated = self._translate_chunk(lines)
             except Exception as exc:  # noqa: BLE001
                 log.warning("translation failed for %d lines: %s", len(lines), exc)
-                # one more go after a pause: a busy provider usually answers next time
+                # a second engine keeps the Arabic fluent instead of literal
                 try:
-                    time.sleep(8)
-                    translated = self._translate_chunk(lines)
+                    translated = self._pollinations(lines)
+                    self.fallback_used += len(lines)
+                    log.info("pollinations covered %d lines", len(lines))
                 except Exception as exc1:  # noqa: BLE001
-                    log.warning("second try failed for %d lines: %s", len(lines), exc1)
+                    log.warning("pollinations failed for %d lines: %s", len(lines), exc1)
             if translated is None:
                 # a plain machine translation beats leaving English in the bubble
                 try:
