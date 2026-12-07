@@ -87,6 +87,36 @@ class Bot:
         except Exception as exc:  # noqa: BLE001 - the menu is a nicety, not a requirement
             log.warning("could not register bot commands: %s", exc)
 
+    def check_translate_key(self) -> None:
+        """One authenticated call at startup, so a bad key shows up in the log."""
+        cfg = self.cfg
+        if cfg.provider != "gemini":
+            log.info("translate provider is %s, no gemini key check", cfg.provider)
+            return
+        key = (cfg.gemini_api_key or "").strip()
+        if not key:
+            log.warning("gemini key is empty: every page will fail translation")
+            return
+        try:
+            r = requests.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": key},
+                timeout=20,
+            )
+            if r.status_code == 200:
+                n = len(r.json().get("models", []))
+                log.info(
+                    "gemini key ok: %d models visible, key is %d chars starting %s",
+                    n, len(key), key[:3],
+                )
+            else:
+                log.warning(
+                    "gemini key rejected: HTTP %s key is %d chars starting %s: %s",
+                    r.status_code, len(key), key[:3], r.text[:300],
+                )
+        except Exception as exc:  # noqa: BLE001 - a check, never a reason to stop
+            log.warning("gemini key check failed: %s", exc)
+
     # -------------------------------------------------------------------- series
     def _load_series(self) -> dict[int, str]:
         try:
@@ -350,6 +380,7 @@ class Bot:
             self.jobs.put((msgs[0]["chat"]["id"], None, paths))
 
     def poll_forever(self):
+        self.check_translate_key()
         log.info("bot started, waiting for messages")
         while True:
             try:
