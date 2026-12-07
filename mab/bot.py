@@ -235,6 +235,40 @@ class Bot:
         return dest
 
     # ---------------------------------------------------------------------- jobs
+    def watch_remote(self, hold: int) -> None:
+        """Free the bot when the dispatched run finishes, or after the hard cap.
+
+        Without this the bot stays "busy" for a fixed window after every remote
+        chapter and refuses the next one even though nothing is running.
+        """
+        token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+        repo = os.environ.get("GITHUB_REPO", "").strip()
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        deadline = time.time() + hold
+        try:
+            while time.time() < deadline:
+                time.sleep(15)
+                try:
+                    r = self.session.get(
+                        f"https://api.github.com/repos/{repo}/actions/workflows/chapter.yml/runs"
+                        "?event=repository_dispatch&per_page=5",
+                        headers=headers, timeout=20,
+                    )
+                    runs = r.json().get("workflow_runs") or []
+                except Exception as exc:  # noqa: BLE001 - keep watching
+                    log.warning("run watch failed: %s", exc)
+                    continue
+                if not runs:
+                    continue
+                newest = runs[0]
+                log.info("remote run %s is %s", newest.get("id"), newest.get("status"))
+                if newest.get("status") == "completed":
+                    log.info("remote run finished, bot is free again")
+                    break
+        finally:
+            self.busy.release()
+
     def dispatch_remote(self, chat_id: int, message_id: int, source: str | None) -> bool:
         """Hand the chapter to a bigger free runner. True when it took the job.
 
@@ -353,11 +387,12 @@ class Bot:
                 self.send(chat_id, text)
         finally:
             if release_later:
-                # the chapter is running elsewhere; keep the bot honest about
-                # being busy, but never for longer than the hold window
-                hold = int(os.environ.get("REMOTE_HOLD_SECONDS", "600") or 600)
-                threading.Timer(hold, self.busy.release).start()
-                log.info("remote job in flight, busy for the next %ss", hold)
+                # the chapter runs elsewhere: keep the bot busy while it runs,
+                # but free it the moment the run finishes, and never leave it
+                # stuck past the hard cap whatever GitHub says
+                hold = int(os.environ.get("REMOTE_HOLD_SECONDS", "900") or 900)
+                threading.Thread(target=self.watch_remote, args=(hold,), daemon=True).start()
+                log.info("remote job in flight, watching it for up to %ss", hold)
             else:
                 self.busy.release()
 
