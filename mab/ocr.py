@@ -158,6 +158,7 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0) ->
     gray = image.convert("L")
     W, H = gray.size
     words: list[Word] = []
+    low: list[Word] = []
     y = 0
     while y < H:
         y1 = min(H, y + TILE_H)
@@ -189,6 +190,14 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0) ->
                         tile_words.append(w)
         for w in tile_words:
             if w.conf < min_conf:
+                # kept aside: a word sitting next to a confidently read one is
+                # real lettering even when tesseract is unsure. "BODYGUARD?"
+                # next to "MISTER" comes back at confidence 16 and used to be
+                # dropped, which left the bubble half in English.
+                if w.conf >= 10:
+                    w.y0 += y
+                    w.y1 += y
+                    low.append(w)
                 continue
             w.y0 += y
             w.y1 += y
@@ -198,6 +207,19 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0) ->
         if y1 >= H:
             break
         y = y1 - TILE_OVERLAP
+    if low and words:
+        heights = sorted(w.h for w in words)
+        med_h = heights[len(heights) // 2]
+        for w in low:
+            if not re.search(r"[A-Za-z]{3,}", w.text):
+                continue
+            if any(
+                abs(w.cy - a.cy) < 1.2 * med_h
+                and w.x0 < a.x1 + 3 * med_h
+                and a.x0 < w.x1 + 3 * med_h
+                for a in words
+            ):
+                words.append(w)
     if scale < 0.999:
         back = 1.0 / scale
         for w in words:
