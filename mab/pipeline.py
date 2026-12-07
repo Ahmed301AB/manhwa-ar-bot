@@ -86,6 +86,15 @@ _ONE_WORD_LINES = {
 }
 
 
+_SHORT_LINES = {
+    "you": "أنت", "yes": "نعم", "no": "لا", "why": "لماذا", "what": "ماذا",
+    "who": "من", "how": "كيف", "stop": "توقف", "wait": "انتظر", "run": "اهرب",
+    "now": "الآن", "help": "ساعدني", "die": "مُت", "sir": "سيدي",
+    "god": "يا إلهي", "damn": "اللعنة", "huh": "هاه؟", "oh": "أوه",
+    "ah": "آه", "go": "اذهب", "hey": "مهلاً", "out": "اخرج",
+}
+
+
 def _is_sfx(text: str, height: int = 0) -> bool:
     """True for sound effects and lettering that is not speech.
 
@@ -340,6 +349,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
                 log.info("leave as drawn (sound effect): %r", blk.text[:40])
                 continue
             ar = render.fit_for_bubble(render.drop_missing(render.sanitize(ar or ""), cfg.font_path))
+            if not ar:
+                # the models answer nothing at all for a bare word, which left a
+                # bubble reading "YOU..." in English. One word with no sentence
+                # around it is the one case a fixed line is safe.
+                key = re.sub(r"[^a-z]", "", (blk.text or "").lower())
+                if len((blk.text or "").split()) <= 1 and key in _SHORT_LINES:
+                    ar = _SHORT_LINES[key]
             if not ar:
                 rep.skipped_no_arabic += 1
                 log.info("no usable arabic for %r", (blk.text or "")[:40])
