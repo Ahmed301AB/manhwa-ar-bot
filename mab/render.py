@@ -41,6 +41,16 @@ def sanitize(text: str) -> str:
     """Drop characters the font has no glyph for (they would print as boxes)."""
     text = "".join(_PUNCT.get(ch, ch) for ch in (text or ""))
     cleaned = _DISALLOWED.sub("", text)
+    # a diacritic that is not sitting on a letter (after a space, or at either
+    # end) is a stray mark the model left behind: drawn alone it shows up as a
+    # floating speck between the words
+    # Quranic annotation marks and the small high letters (U+06DC is a tiny seen)
+    # are never right in dialogue: drawn on their own they look like a stray "س"
+    # floating over the line
+    cleaned = re.sub(r"[\u06D6-\u06ED\u0670]", "", cleaned)
+    _DIAC = "\u064B-\u065F"
+    cleaned = re.sub(r"(?<=\s)[" + _DIAC + r"]+", "", cleaned)
+    cleaned = re.sub(r"[" + _DIAC + r"]+(?=\s|$)", "", cleaned)
     # a digit glued to an Arabic word is OCR noise ("PAIN2"), not a number
     cleaned = re.sub(r"(?<=[\u0600-\u06FF])\d+|\d+(?=[\u0600-\u06FF])", " ", cleaned)
     if ARABIC_RANGE.search(cleaned):

@@ -28,6 +28,7 @@ Rules:
 - Never translate or transliterate URLs, domain names, file names, or Latin brand names: copy them exactly, in Latin letters.
 - Never add explanations, notes, romanisation or quotation marks around the result.
 - The line comes from OCR of stylised lettering and may contain misread letters ("i$ death" for "is death", "vewara" for "reward", "DIONT" for "DIDN'T"). Work out the English sentence it was meant to be and translate its meaning. Never transliterate garbled letters and never answer with nonsense words.
+- If the letters are too garbled to work out the sentence with confidence, return an empty string for that line. A bubble left in English is better than nonsense Arabic.
 - If a line is already Arabic, return it unchanged.
 
 You will receive a JSON array of strings. Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
@@ -42,6 +43,7 @@ Rules:
 - Never translate or transliterate URLs, domain names, file names, or Latin brand names: copy them exactly, in Latin letters.
 - Never add explanations, notes, romanisation or quotation marks around the result.
 - The line comes from OCR of stylised lettering and may contain misread letters ("i$ death" for "is death", "vewara" for "reward", "DIONT" for "DIDN'T"). Work out the English sentence it was meant to be and translate its meaning. Never transliterate garbled letters and never answer with nonsense words.
+- If the letters are too garbled to work out the sentence with confidence, return an empty string for that line. A bubble left in English is better than nonsense Arabic.
 - If a line is already Arabic, return it unchanged.
 
 You will receive a JSON array of strings. Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
