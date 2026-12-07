@@ -41,6 +41,15 @@ HELP = """أهلاً 👋
 """
 
 
+COMMANDS = [
+    ("start", "ابدأ من هنا"),
+    ("help", "إزاي تستخدم البوت"),
+    ("series", "غيّر السيريس بتاع الأرقام"),
+    ("images", "صور آخر شابتر اتترجم"),
+    ("status", "البوت شغال ولا مشغول"),
+]
+
+
 class Bot:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -59,6 +68,17 @@ class Bot:
         self.allowed = {
             int(x) for x in re.split(r"[,\s]+", os.environ.get("ALLOWED_CHAT_IDS", "").strip()) if x.strip().isdigit()
         }
+
+    def register_commands(self) -> None:
+        """Put the commands in Telegram's menu, so nobody has to set them in BotFather."""
+        try:
+            self.call(
+                "setMyCommands",
+                commands=[{"command": name, "description": text} for name, text in COMMANDS],
+            )
+            log.info("bot commands registered with Telegram")
+        except Exception as exc:  # noqa: BLE001 - the menu is a nicety, not a requirement
+            log.warning("could not register bot commands: %s", exc)
 
     # -------------------------------------------------------------------- series
     def _load_series(self) -> dict[int, str]:
@@ -358,6 +378,7 @@ def main() -> int:
             return 2
     threading.Thread(target=health_server, daemon=True).start()
     bot = Bot(cfg)
+    bot.register_commands()
     threading.Thread(target=bot.worker, daemon=True).start()
     bot.poll_forever()
     return 0
