@@ -224,6 +224,21 @@ def _bubble_blocks(img, cfg) -> list:
     return blocks
 
 
+def _drop_nested(blocks: list) -> list:
+    """Keep the outer block when one sits inside another.
+
+    A bubble read twice comes back as the whole bubble plus a nested block of one
+    of its lines; lettering both doubles the sentence in Arabic.
+    """
+    out: list = []
+    for b in sorted(blocks, key=lambda b: -((b.x1 - b.x0) * (b.y1 - b.y0))):
+        cx, cy = (b.x0 + b.x1) // 2, (b.y0 + b.y1) // 2
+        if any(a.x0 <= cx <= a.x1 and a.y0 <= cy <= a.y1 for a in out):
+            continue
+        out.append(b)
+    return out
+
+
 def _prefer_close_reads(page_blocks: list, close_blocks: list) -> list:
     """Use the close read wherever it covers a block the page pass also found."""
     out = list(page_blocks)
@@ -237,10 +252,10 @@ def _prefer_close_reads(page_blocks: list, close_blocks: list) -> list:
                 continue
             inter = ix * iy
             area_a = max(1, (a.x1 - a.x0) * (a.y1 - a.y0))
-            iou = inter / max(1, area_a + area_b - inter)
-            if iou > best_iou:
-                best, best_iou = i, iou
-        if best is not None and best_iou >= 0.3:
+            cover = inter / max(1, min(area_a, area_b))
+            if cover > best_iou:
+                best, best_iou = i, cover
+        if best is not None and best_iou >= 0.6:
             out[best] = b
         else:
             out.append(b)
@@ -274,7 +289,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
                 rep.skipped_sfx += 1
                 log.info("leave as drawn (sound effect): %r", blk.text[:40])
                 continue
-            ar = render.fit_for_bubble(render.drop_missing(ar or "", cfg.font_path))
+            ar = render.fit_for_bubble(render.drop_missing(render.sanitize(ar or ""), cfg.font_path))
             if not ar:
                 rep.skipped_no_arabic += 1
                 log.info("no usable arabic for %r", (blk.text or "")[:40])
@@ -368,7 +383,7 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
                 x1=x0 + b.x1 // 3, y1=y0 + b.y1 // 3,
                 conf=b.conf, words=b.words,
             ))
-    blocks = _merge_overlaps(blocks)
+    blocks = _drop_nested(_merge_overlaps(blocks))
     log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
 
@@ -382,12 +397,12 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     img_orig = img.copy()
     blocks = ocr.find_blocks(img, cfg)
     if cfg.provider != "none":
-        blocks = _prefer_close_reads(blocks, _bubble_blocks(img, cfg))
+        blocks = _drop_nested(_prefer_close_reads(blocks, _drop_nested(_bubble_blocks(img, cfg))))
     stats["ocr"] = stats.get("ocr", 0.0) + (time.time() - _t0)
     blocks, skipped = _drop_credit_strips(img, blocks)
     if skipped:
         rep.skipped_credit += skipped
-    blocks = _merge_overlaps(blocks)
+    blocks = _drop_nested(_merge_overlaps(blocks))
     rep.blocks += len(blocks)
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     painted: list[tuple[int, int, int, int]] = []

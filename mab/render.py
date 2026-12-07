@@ -32,8 +32,14 @@ _DISALLOWED = re.compile(
 )
 
 
+# the bundled Arabic font has no glyph for these ASCII marks, so they would print
+# as empty boxes: use the Arabic form of each instead
+_PUNCT = {"?": "\u061F", ";": "\u061B", "\u2026": "...", "\u2013": "-", "\u2014": "-"}
+
+
 def sanitize(text: str) -> str:
     """Drop characters the font has no glyph for (they would print as boxes)."""
+    text = "".join(_PUNCT.get(ch, ch) for ch in (text or ""))
     cleaned = _DISALLOWED.sub("", text)
     # a digit glued to an Arabic word is OCR noise ("PAIN2"), not a number
     cleaned = re.sub(r"(?<=[\u0600-\u06FF])\d+|\d+(?=[\u0600-\u06FF])", " ", cleaned)
@@ -47,32 +53,37 @@ def sanitize(text: str) -> str:
 LINE_SPACING = 1.32
 
 
-@lru_cache(maxsize=8)
-def _missing_glyphs(font_path: str) -> frozenset:
-    """Characters this font has no glyph for: they would print as empty boxes."""
-    try:
-        font = ImageFont.truetype(font_path, 24)
-    except Exception:  # noqa: BLE001 - no font, no claim about glyphs
-        return frozenset()
-    ref = bytes(font.getmask("\ue000"))
-    missing = set()
-    for lo, hi in [(0x0600, 0x06FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)]:
-        for cp in range(lo, hi):
-            ch = chr(cp)
-            try:
-                if bytes(font.getmask(ch)) == ref:
-                    missing.add(ch)
-            except Exception:  # noqa: BLE001
-                missing.add(ch)
-    return frozenset(missing)
+_FONTS: dict = {}
+
+
+def _font_for(font_path: str):
+    """The font plus its notdef mask, so any character it cannot draw is known."""
+    if font_path not in _FONTS:
+        try:
+            font = ImageFont.truetype(font_path, 24)
+            _FONTS[font_path] = (font, bytes(font.getmask("\ue000")))
+        except Exception:  # noqa: BLE001 - no font, no claim about glyphs
+            _FONTS[font_path] = (None, b"")
+    return _FONTS[font_path]
 
 
 def drop_missing(text: str, font_path: str) -> str:
     """Remove any character the bundled font cannot draw, so no tofu reaches a page."""
-    bad = _missing_glyphs(font_path)
-    if not bad:
+    font, notdef = _font_for(font_path)
+    if font is None:
         return text
-    return re.sub(r"\s+", " ", "".join(ch for ch in text if ch not in bad)).strip()
+    keep = []
+    for ch in text:
+        if ch.isspace():
+            keep.append(ch)
+            continue
+        try:
+            if bytes(font.getmask(ch)) != notdef:
+                keep.append(ch)
+        except Exception:  # noqa: BLE001
+            continue
+    return re.sub(r"\s+", " ", "".join(keep)).strip()
+
 
 _WORDY = re.compile(r"[\u0600-\u06FF]{2,}")
 
