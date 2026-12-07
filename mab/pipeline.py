@@ -79,7 +79,7 @@ def leftover_english(img: Image.Image, cfg) -> list[str]:
 _KOREAN = re.compile(r"[\uac00-\ud7a3\u3130-\u318f]")
 
 
-def _is_sfx(text: str) -> bool:
+def _is_sfx(text: str, height: int = 0) -> bool:
     """True for sound effects and lettering that is not speech.
 
     A clean untouched SFX reads fine; a grey box with two stray letters in it does
@@ -103,6 +103,13 @@ def _is_sfx(text: str) -> bool:
         return True
     # a single three-letter token is OCR noise ("fir"), unless it is shouted
     if len(t.split()) == 1 and len(letters) <= 3 and not t.endswith(("!", "?", "...")):
+        return True
+    # Korean lettering inside a white box is read as short Latin scraps with
+    # random case ("Alt imi", "aN Ca pil") and the model answers with a
+    # phonetic guess that prints as nonsense. The scanlation letters every
+    # bubble in capitals, so lowercase in a small block means a misread sound
+    # effect: leave it as drawn.
+    if height and height <= 70 and len(letters) <= 9 and any(ch.islower() for ch in t):
         return True
     return False
 
@@ -302,7 +309,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
         if cfg.provider != "none":
             # decide before touching the art: a block we will not letter must be
             # left exactly as drawn, never painted over and left empty
-            if _is_sfx(blk.text):
+            if _is_sfx(blk.text, blk.y1 - blk.y0):
                 rep.skipped_sfx += 1
                 log.info("leave as drawn (sound effect): %r", blk.text[:40])
                 continue
