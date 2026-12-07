@@ -94,6 +94,18 @@ class Log:
         log.info("would send %s (%d bytes): %s", path.name, path.stat().st_size, caption.replace("\n", " | "))
 
 
+def _summary(text: str) -> None:
+    """Leave the numbers on the run page, where anyone can read them later."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except Exception as exc:  # noqa: BLE001 - never fail a chapter over a summary line
+        log.warning("could not write the step summary: %s", exc)
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config.load()
@@ -155,9 +167,19 @@ def main() -> int:
         chat.document(final, caption)
         chat.edit(caption)
         log.info("job done in %.1fs: %s", time.time() - started, rep.summary_ar())
+        _summary(
+            f"### chapter done\n"
+            f"- seconds: {time.time() - started:.1f}\n"
+            f"- title: {rep.title}\n"
+            f"- pages in pdf: {rep.pages_in_pdf} (strips downloaded {rep.pages_downloaded}, used {rep.pages_used})\n"
+            f"- bubbles: {rep.translated}/{rep.blocks} translated\n"
+            f"- leftover english: {len(rep.leftover_english)}, dropped images: {len(rep.dropped)}, draw failures: {len(rep.draw_failures)}\n"
+            f"- pdf: {size_mb:.1f} MB\n"
+        )
         return 0
     except Exception as exc:  # noqa: BLE001 - the user hears about it, never silence
         log.exception("job failed")
+        _summary(f"### chapter failed after {time.time() - started:.1f}s\n\n```\n{exc}\n```")
         chat.edit(
             "❌ الفصل وقف قبل ما يخلص:\n<code>" + html.escape(str(exc))[:800] + "</code>\n\n"
             "لو الموقع رافض يفتح من السيرفر، ابعتلي صور صفحات الشابتر وأنا هترجمها."
