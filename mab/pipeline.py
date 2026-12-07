@@ -16,6 +16,9 @@ from .translate import Translator
 
 log = logging.getLogger(__name__)
 
+# a translation that carries no Arabic letter is not a translation we can draw
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
+
 
 @dataclass
 class Report:
@@ -33,6 +36,7 @@ class Report:
     pdf_path: str = ""
     pdf_bytes: int = 0
     leftover_english: list[str] = field(default_factory=list)
+    skipped_no_arabic: int = 0
     skipped_credit: int = 0
     seconds: float = 0.0
     provider: str = ""
@@ -116,6 +120,12 @@ def translate_page_images(
             texts = [b.text for b in blocks]
             arabic = translator.translate(texts)
             for blk, ar in zip(blocks, arabic):
+                if not _ARABIC.search(ar or ""):
+                    # garbled OCR (a stylised title, a logo, a sound effect) came
+                    # back with no Arabic at all: leave the artwork untouched
+                    # rather than paint the bubble and write empty boxes in it
+                    rep.skipped_no_arabic += 1
+                    continue
                 img, box, colour = bubble.cover(img, blk)
                 if ar.strip() == blk.text.strip():
                     rep.untranslated.append(f"p{i}: {blk.text[:70]}")

@@ -34,6 +34,11 @@ _DISALLOWED = re.compile(
 def sanitize(text: str) -> str:
     """Drop characters the font has no glyph for (they would print as boxes)."""
     cleaned = _DISALLOWED.sub("", text)
+    if ARABIC_RANGE.search(cleaned):
+        # the bundled Arabic fonts carry no Latin letters, so a Latin word left
+        # inside an Arabic line comes out as empty boxes: drop it and keep the
+        # Arabic, which is what the reader needs
+        cleaned = re.sub(r"[A-Za-z]+", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 LINE_SPACING = 1.32
