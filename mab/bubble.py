@@ -138,9 +138,6 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         else:
             use_reach = False
 
-    if not use_reach and strict:
-        return None
-
     if not use_reach:
         m = max(8, int(0.18 * bw_s))
         my = max(6, int(0.26 * bh_s))
@@ -151,6 +148,10 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         ] = True
         ring = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
         colour = tuple(int(v) for v in np.median(ring, axis=0))
+        # no bubble found: only paint when the text sits on something light, like
+        # a white narration box. Lettering over artwork is left exactly as drawn.
+        if strict and sum(colour) / 3 <= 150:
+            return None
 
     if sum(colour) / 3 > 150:  # a light bubble reads as a clean white bubble
         colour = tuple(min(255, int(c * 0.25 + 255 * 0.75)) for c in colour)
@@ -158,8 +159,21 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     # the detected text box is always painted, whatever the mask found
     fill[max(0, blk[1] - 1) : min(sh, blk[3] + 1), max(0, blk[0] - 1) : min(sw, blk[2] + 1)] = True
     fill = _dilate(fill, DILATE)
-    ys, xs = np.where(fill)
-    text_box_small = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+    if use_reach:
+        # keep the lettering inside the bubble's own interior, inset a little so
+        # it never touches the outline
+        ys, xs = np.where(local)
+        inset_x = max(2, int(0.08 * (xs.max() - xs.min() + 1)))
+        inset_y = max(2, int(0.06 * (ys.max() - ys.min() + 1)))
+        text_box_small = (
+            int(xs.min()) + inset_x,
+            int(ys.min()) + inset_y,
+            int(xs.max()) + 1 - inset_x,
+            int(ys.max()) + 1 - inset_y,
+        )
+    else:
+        ys, xs = np.where(fill)
+        text_box_small = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
 
     mask = Image.fromarray((fill * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
     mask = mask.filter(ImageFilter.GaussianBlur(1.1))  # soft edge so it blends with the art
