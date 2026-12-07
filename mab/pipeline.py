@@ -130,7 +130,8 @@ def _is_sfx(text: str, height: int = 0) -> bool:
     # bubble in capitals, so lowercase in a small block means a misread sound
     # effect: leave it as drawn.
     if (height and height <= 70 and len(letters) <= 9 and any(ch.islower() for ch in t)
-            and not any(w.lower() in _ONE_WORD_LINES for w in re.findall(r"[A-Za-z]+", t))):
+            and not any(w.lower() in _ONE_WORD_LINES for w in re.findall(r"[A-Za-z]+", t))
+            and not any(len(w) >= 3 and w.isupper() for w in re.findall(r"[A-Za-z]+", t))):
         return True
     return False
 
