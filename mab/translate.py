@@ -153,12 +153,13 @@ class Translator:
     # Gemini answers 404 for a model it cannot serve this key right now (busy or
     # restricted), which used to kill a whole page of dialogue. Walk the model
     # list instead of giving up, so one bad answer never leaves English behind.
-    GEMINI_FALLBACKS = ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest")
+    GEMINI_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest")
 
     # Free-tier keys allow 20 requests per day per model. A model that answers
     # 429 with a per-day quota is dead until tomorrow, so it is never asked again
     # and the calls go to the models that still answer.
-    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest")
+    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3.5-flash-lite",
+                   "gemini-3-flash-preview", "gemini-flash-latest")
 
     def _count_call(self, model: str, kind: str, status) -> None:
         calls = getattr(self, "calls", None)
@@ -171,13 +172,41 @@ class Translator:
         calls["by_model"][key] = calls["by_model"].get(key, 0) + 1
         log.info("gemini call #%d %s %s -> HTTP %s", calls["total"], kind, model, status)
 
+    @staticmethod
+    def _retry_delay(r) -> int:
+        """Seconds the provider asked us to wait, 0 when it did not say."""
+        body = r.text or ""
+        m = re.search(r'"retryDelay"\s*:\s*"(\d+)(?:\.\d+)?s"', body)
+        if m:
+            return int(m.group(1))
+        m = re.search(r"retry in (\d+)(?:\.\d+)?s", body)
+        if m:
+            return int(m.group(1))
+        return 0
+
+    def _daily_quota_gone(self, r) -> bool:
+        """True only when the day's allowance is spent, not when we asked too fast.
+
+        A per-minute 429 looks exactly like a per-day one at the status line, and
+        marking a healthy model dead for the day on it is what emptied the whole
+        model list three seconds into a run. The provider names the metric in the
+        body and asks us to wait seconds, not hours, for a burst.
+        """
+        body = (r.text or "")
+        low = body.lower()
+        if "per day limit exceeded" in low:
+            return True
+        if "PerDay" in body:
+            delay = self._retry_delay(r)
+            return delay > 1800 or delay == 0
+        return False
+
     def _mark_dead(self, model: str, r) -> bool:
         """Remember a model whose daily quota is gone. True when it was marked."""
         dead = getattr(self, "_dead_models", None)
         if dead is None:
             dead = self._dead_models = set()
-        body = (r.text or "")
-        if r.status_code == 404 or (r.status_code == 429 and ("PerDay" in body or "per day" in body)):
+        if r.status_code == 404 or (r.status_code == 429 and self._daily_quota_gone(r)):
             if model not in dead:
                 log.warning("gemini %s is out for the day (HTTP %s), not asked again", model, r.status_code)
             dead.add(model)
@@ -234,9 +263,14 @@ class Translator:
                         timeout=90,
                     )
                     self._count_call(model, "translate", r.status_code)
-                    if r.status_code in (500, 503) and tries + 1 < max_tries:
+                    if r.status_code == 429 and self._daily_quota_gone(r):
+                        break  # the day is spent: no wait is worth it
+                    if r.status_code in (429, 500, 503) and tries + 1 < max_tries:
                         tries += 1
-                        wait = 2 * (2 ** (tries - 1))
+                        if r.status_code == 429:
+                            wait = max(1, min(self._retry_delay(r) or 20, 60))
+                        else:
+                            wait = 2 * (2 ** (tries - 1))
                         log.info(
                             "gemini %s busy (HTTP %s), retry %d/%d in %ss",
                             model, r.status_code, tries, max_tries - 1, wait,
