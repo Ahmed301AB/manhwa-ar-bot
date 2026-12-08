@@ -108,3 +108,11 @@ A paid Gemini key. A chapter is roughly two cents at list price, and paid traffi
 is served before free traffic, so it removes both the daily cliff and the "high
 demand" refusals. A second free key from another account doubles the pool but
 leaves both keys on the same unreliable tier.
+
+## A failed chapter still leaves pages to read
+
+The chapter stops itself at `CHAPTER_BUDGET_MIN` (default 38, under the job's
+45-minute cap) and writes the pages it has. It also writes the PDF *before* it
+judges the chapter, so a chapter that cannot ship (English left in a bubble, or
+pages that never started) still uploads its pages and the run still fails. A run
+that dies at the cap uploads nothing and teaches nothing.

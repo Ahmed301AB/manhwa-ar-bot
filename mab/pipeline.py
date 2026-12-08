@@ -1764,6 +1764,12 @@ def run(
     seen: dict[bytes, int] = {}
     used = 0
     total = len(sources)
+    # The job is killed at forty-five minutes, and a killed job uploads nothing,
+    # so a slow engine used to buy a whole slot and teach nothing. The chapter
+    # now stops itself short of that, writes the pages it has, and says how many
+    # it never started.
+    budget_min = float(os.environ.get("CHAPTER_BUDGET_MIN", "38") or 38)
+    deadline = started + budget_min * 60
     timings: dict[str, float] = {"download": 0.0, "ocr": 0.0, "translate": 0.0,
                                  "draw": 0.0, "slice": 0.0, "save": 0.0, "pdf": 0.0}
     try:
@@ -1832,8 +1838,18 @@ def run(
                 raise
             return img, pieces
 
+        skipped_budget = 0
         try:
             for i, src in enumerate(sources, start=1):
+                if time.time() >= deadline:
+                    skipped_budget = total - (i - 1)
+                    log.warning(
+                        "budget spent: %d of %d pages started, %d never started; "
+                        "writing the pages that are done so they can be read",
+                        i - 1, total, skipped_budget,
+                    )
+                    rep.notes.append(f"{skipped_budget} صفحة ما اتبدأتش: الوقت خلص")
+                    break
                 _t = time.time()
                 try:
                     if image_paths:
@@ -1871,17 +1887,14 @@ def run(
         # page loop; whatever is left after the last page fails the chapter with
         # a count, and no PDF is built.
         missed = getattr(translator, "untranslated", None) or []
-        if missed:
-            raise TranslationUnavailable(
-                f"{len(missed)} bubble line(s) could not be translated: "
-                + " | ".join(t[:60] for t in missed[:5])
-            )
         if not page_files:
             raise RuntimeError("no usable page images")
         rep.pages_in_pdf = len(page_files)
         _tp = time.time()
         out = pdf.build_pdf_files(page_files, out_path)
         timings["pdf"] = time.time() - _tp
+        rep.pdf_path = str(out)
+        rep.pdf_bytes = out.stat().st_size
         log.info(
             "chapter timings for %d strips: download %.1f ocr %.1f translate %.1f "
             "draw %.1f slice %.1f save %.1f pdf %.1f (total %.1f)",
@@ -1889,6 +1902,19 @@ def run(
             timings["draw"], timings["slice"], timings["save"], timings["pdf"],
             time.time() - started,
         )
+        # The pages are written before the chapter is judged. A chapter that
+        # cannot ship still has to be readable, or the next attempt repeats it
+        # blind; the run still fails, so nothing goes out.
+        if missed:
+            raise TranslationUnavailable(
+                f"{len(missed)} bubble line(s) could not be translated: "
+                + " | ".join(t[:60] for t in missed[:5])
+            )
+        if skipped_budget:
+            raise TranslationUnavailable(
+                f"the {budget_min:g}-minute budget ran out: {used} of {total} "
+                f"pages lettered, {skipped_budget} never started"
+            )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
