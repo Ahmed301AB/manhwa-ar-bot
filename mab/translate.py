@@ -198,15 +198,33 @@ class Translator:
                     "https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{model}:generateContent"
                 )
-                r = self.session.post(
-                    url,
-                    # the documented REST way to send a Gemini key; works for both
-                    # standard keys and the newer auth keys that AI Studio issues
-                    headers={"x-goog-api-key": self.cfg.gemini_api_key},
-                    json=body,
-                    timeout=90,
-                )
-                self._count_call(model, "translate", r.status_code)
+                # 500 and 503 mean the provider is busy, not that the model is
+                # gone. Walking to the next model on a busy reply is how chapter
+                # 22 ended up lettered by the machine fallback: flash-lite was
+                # serving all run, it just answered 503 twenty times. Retry the
+                # same model a bounded number of times, then move on as before.
+                max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "2"))
+                tries = 0
+                while True:
+                    r = self.session.post(
+                        url,
+                        # the documented REST way to send a Gemini key; works for both
+                        # standard keys and the newer auth keys that AI Studio issues
+                        headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                        json=body,
+                        timeout=90,
+                    )
+                    self._count_call(model, "translate", r.status_code)
+                    if r.status_code in (500, 503) and tries + 1 < max_tries:
+                        tries += 1
+                        wait = 2 * (2 ** (tries - 1))
+                        log.info(
+                            "gemini %s busy (HTTP %s), retry %d/%d in %ss",
+                            model, r.status_code, tries, max_tries - 1, wait,
+                        )
+                        time.sleep(wait)
+                        continue
+                    break
                 if r.status_code != 200:
                     self._mark_dead(model, r)
                 if r.status_code == 200:
