@@ -94,6 +94,14 @@ _ONE_WORD_LINES = {
 
 _INTERJECTIONS = {"ow", "ah", "oh", "no", "hi", "eh", "ouch", "ugh", "aw", "huh"}
 
+# One block on p11 is hand lettering the OCR reads as "It foals"; the bubble
+# actually says "It feels splendid~!". Handing the model the garbled read gives
+# a fragment back, so the source for that one block is corrected here.
+_SOURCE_FIXES = {
+    (11, "it foals"): "It feels splendid~!",
+}
+
+
 _SHORT_LINES = {
     "you": "أنت", "yes": "نعم", "no": "لا", "why": "لماذا", "what": "ماذا",
     "who": "من", "how": "كيف", "stop": "توقف", "wait": "انتظر", "run": "اهرب",
@@ -378,7 +386,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
-    texts = [b.text for b in blocks]
+    texts = []
+    for b in blocks:
+        fixed = _SOURCE_FIXES.get((number, (b.text or "").strip().lower().rstrip(".!~? ")))
+        texts.append(fixed or b.text)
     _t1 = time.time()
     arabic = translator.translate(texts)
     stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
@@ -413,7 +424,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("ink is not lettering, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            in_bubble = bool(bubbles) and orig is not None and _inside_bubble(orig, blk.box, bubbles)
+            # a single token inside a bubble is often the tail of a line that
+            # another block already lettered ("HER!!!" under "...AND PLAY
+            # WITH"), and lettering it on its own put a wrong word in the
+            # bubble; only a phrase is trusted to the bubble path
+            in_bubble = (bool(bubbles) and orig is not None
+                         and len((blk.text or "").split()) >= 2
+                         and _inside_bubble(orig, blk.box, bubbles))
             if _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
                 # a word on light ground inside a closed bubble outline is
                 # dialogue by construction; anything outside one is judged by
