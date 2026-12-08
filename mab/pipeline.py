@@ -1034,7 +1034,7 @@ _MANUAL_INK = {
 }
 
 
-def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes=None):
+def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes=None, painted=None):
     from scipy import ndimage
     from PIL import ImageDraw
     targets = _MANUAL_INK.get(number, [])
@@ -1103,6 +1103,11 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
                   Image.fromarray((sub * 255).astype("uint8")))
         if paint_boxes is not None:
             paint_boxes.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
+        if painted is not None:
+            # the second pass reads this bubble again at 3x, reads the arabic as
+            # "WIGO" and letters a transliteration over it; a registered box makes
+            # _letter_blocks skip anything centred here
+            painted.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
         box = (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)
         log.info("draw p%d %r -> %r", number, en[:60], ar[:90])
         if render.draw_arabic(img, box, ar, cfg.font_path, colour):
@@ -1168,7 +1173,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, manual, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=None, force=True)
             blocks = blocks + manual
-        img = _manual_ink_pass(img, img_orig, cfg, translator, rep, number, stats, paint_boxes)
+        img = _manual_ink_pass(img, img_orig, cfg, translator, rep, number, stats,
+                               paint_boxes, painted)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
