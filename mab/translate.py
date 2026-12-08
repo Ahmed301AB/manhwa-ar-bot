@@ -109,6 +109,81 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
     return None
 
 
+class _Job:
+    __slots__ = ("payload", "event", "out", "err")
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.event = threading.Event()
+        self.out = None
+        self.err = None
+
+
+class _Coalescer:
+    """One model call for the pages that ask at the same moment.
+
+    A page asks for about ten lines, and a free key that answers a call every
+    few seconds cannot serve thirty pages that way inside the forty-five minute
+    job: the chapter spent its whole allowance on one call per page, one pass at
+    a time. Waiting a couple of seconds to merge the pages that are in flight
+    turns four calls into one without changing any page's own work.
+    """
+
+    def __init__(self, send, window: float = 2.0, max_items: int = 40):
+        self.send = send
+        self.window = window
+        self.max_items = max_items
+        self.lock = threading.Lock()
+        self.queue: list[_Job] = []
+        self.thread = None
+
+    def ask(self, payload, timeout: float = 300.0):
+        job = _Job(payload)
+        with self.lock:
+            self.queue.append(job)
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._loop, name="coalesce", daemon=True)
+                self.thread.start()
+        if not job.event.wait(timeout):
+            raise RuntimeError("the model never answered")
+        if job.err is not None:
+            raise job.err
+        return job.out
+
+    def _loop(self):
+        while True:
+            with self.lock:
+                if not self.queue:
+                    self.thread = None
+                    return
+            time.sleep(self.window)  # let the pages in flight arrive
+            with self.lock:
+                jobs: list[_Job] = []
+                total = 0
+                while self.queue:
+                    nxt = self.queue[0]
+                    if jobs and total + len(nxt.payload) > self.max_items:
+                        break
+                    jobs.append(self.queue.pop(0))
+                    total += len(nxt.payload)
+            combined = []
+            for job in jobs:
+                combined.extend(job.payload)
+            try:
+                got = self.send(combined)
+                if not got or len(got) != len(combined):
+                    raise RuntimeError("the model did not answer every line it was given")
+                pos = 0
+                for job in jobs:
+                    job.out = got[pos:pos + len(job.payload)]
+                    pos += len(job.payload)
+            except Exception as exc:  # noqa: BLE001
+                for job in jobs:
+                    job.err = exc
+            for job in jobs:
+                job.event.set()
+
+
 class Translator:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -559,6 +634,20 @@ class Translator:
         with ThreadPoolExecutor(max_workers=6) as pool:
             return list(pool.map(self._google_free_one, texts))
 
+    def _ask_shared(self, payload):
+        """Send this page's lines with whatever other pages are asking now."""
+        window = float(os.environ.get("TRANSLATE_COALESCE", "2") or 0)
+        if window <= 0:
+            return self._translate_chunk(payload)
+        co = getattr(self, "_co", None)
+        if co is None:
+            co = self._co = _Coalescer(
+                self._translate_chunk,
+                window=window,
+                max_items=int(os.environ.get("TRANSLATE_BATCH", "40") or 40),
+            )
+        return co.ask(payload)
+
     def _translate_chunk(self, texts: list[str]) -> list[str]:
         if self.provider == "gemini":
             return self._gemini(texts)
@@ -696,7 +785,7 @@ class Translator:
                     log.warning("pollinations after gemini: %s", exc0)
             try:
                 if translated is None:
-                    translated = self._translate_chunk(payload)
+                    translated = self._ask_shared(payload)
             except Exception as exc:  # noqa: BLE001
                 log.warning("translation failed for %d lines: %s", len(lines), exc)
                 # a second engine keeps the Arabic fluent instead of literal
