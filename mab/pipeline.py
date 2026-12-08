@@ -1142,6 +1142,32 @@ def _read_score(text: str, words: list) -> float:
             + min(conf, 100.0) / 200.0)
 
 
+def _residual_ok(text: str, conf: float, from_model: bool = False) -> bool:
+    """Is this reading a line worth lettering?
+
+    The residual pass has no hand check behind it, so it is stricter than the
+    page pass: a line OCR finds on its own must either hold two word-length
+    tokens, or be a known interjection, or be a confident single word. Without
+    this, spray inside a bubble reads as "wie y ie" and gets translated.
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    toks = re.findall(r"[A-Za-z]+", t)
+    long_toks = [x for x in toks if len(x) >= 3]
+    if from_model:
+        return bool(long_toks)
+    if len(long_toks) >= 2:
+        return True
+    if len(long_toks) == 1:
+        key = long_toks[0].lower()
+        if key in _SHORT_LINES or key in _INTERJECTIONS:
+            return True
+        if conf >= 75.0 and len(key) >= 4 and len(toks) <= 2:
+            return True
+    return False
+
+
 def _best_line_read(crop):
     """Read one line of hand lettering, keeping the best of four reads.
 
@@ -1299,19 +1325,11 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
                     except Exception as exc:
                         log.warning("p%d: model read failed: %s", number, exc)
                         t3 = ""
-                    if _plausible_english(t3):
+                    if _residual_ok(t3, 80.0, from_model=True):
                         text, conf = t3, 80.0
                         vision_left[0] -= 1
                         log.info("p%d: model read %r for a line OCR lost", number, t3[:60])
-            if not text or not _plausible_english(text):
-                continue
-            # a single token that the reader is not sure of is the outline's
-            # spray read as letters ("aaa"); a real one-word bubble is either
-            # confident or a known interjection
-            if (len(text.split()) <= 1
-                    and conf < 55.0
-                    and re.sub(r"[^a-z]", "", text.lower()) not in _SHORT_LINES
-                    and re.sub(r"[^a-z]", "", text.lower()) not in _INTERJECTIONS):
+            if not _residual_ok(text, conf):
                 continue
             todo.append((box, line_keep, (x0 + lx0, y0 + ly0), text))
     if not todo:
