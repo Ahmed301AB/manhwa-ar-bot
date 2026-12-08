@@ -1014,7 +1014,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     if cfg.provider != "none":
         inner = _interior_blocks(img_orig, cfg, painted, img, regions=bubbles)
         if inner:
-            inner = _drop_nested(_merge_overlaps(inner, img_orig))
+            inner = _drop_nested(inner)
             inner = [b for b in inner if not any(_boxes_touch(b.box, p) for p in painted)]
         if inner:
             rep.blocks += len(inner)
