@@ -756,6 +756,95 @@ def _missed_blocks(img, cfg, blocks, painted) -> list:
     return found
 
 
+def _boxes_touch(a, b, margin=4) -> bool:
+    return not (a[2] + margin < b[0] or b[2] + margin < a[0]
+                or a[3] + margin < b[1] or b[3] + margin < a[1])
+
+
+def _interior_blocks(img, cfg, painted) -> list:
+    """Read the inside of every light bubble on the page as a whole region.
+
+    The survivors this targets are separate lines inside a bubble that no block
+    ever covered: the page pass and the ink-cluster pass both emit boxes that
+    stop at one line, and a line just above or below it is never read. So the
+    regions come from the drawing itself, not from any block: light components
+    that do not reach the page edge, are compact, and sit inside a dark outline.
+
+    A candidate that overlaps a painted box is dropped before it can be
+    lettered, so nothing already lettered is re-read or re-painted. Everything
+    that survives goes through the same guards as any other block.
+    """
+    from scipy import ndimage
+
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    H, W = a.shape
+    # the letters inside a bubble are dark, and they cut its interior into
+    # cells: closing the gaps first gives one region per bubble instead of one
+    # region per letter gap
+    light = ndimage.binary_dilation(a > 200, iterations=4)
+    lab, n = ndimage.label(light)
+    if n == 0:
+        return []
+    sizes = ndimage.sum(light, lab, index=np.arange(1, n + 1))
+    objs = ndimage.find_objects(lab)
+    cand = []
+    for i, sl in enumerate(objs):
+        if sl is None or sizes[i] < 3000 or sizes[i] > 260000:
+            continue
+        y0, y1 = sl[0].start, sl[0].stop
+        x0, x1 = sl[1].start, sl[1].stop
+        w, h = x1 - x0, y1 - y0
+        if w < 60 or h < 40:
+            continue
+        # the page's own background is a light component too: it reaches an edge
+        if x0 <= 2 or y0 <= 2 or x1 >= W - 2 or y1 >= H - 2:
+            continue
+        if sizes[i] / float(w * h) < 0.40:
+            continue
+        m = 6
+        ry0, ry1 = max(0, y0 - m), min(H, y1 + m)
+        rx0, rx1 = max(0, x0 - m), min(W, x1 + m)
+        own = lab[ry0:ry1, rx0:rx1] == i + 1
+        ring = ~ndimage.binary_dilation(own, iterations=m)
+        if ring.sum() < 60:
+            continue
+        if float((a[ry0:ry1, rx0:rx1][ring] < 130).mean()) < 0.30:
+            continue
+        # already lettered: a box that holds this whole region was painted
+        if any(p[0] - 2 <= x0 and x1 <= p[2] + 2 and p[1] - 2 <= y0 and y1 <= p[3] + 2
+               for p in painted):
+            continue
+        cand.append((x0, y0, x1, y1))
+    cand.sort(key=lambda b: (b[1], b[0]))
+    found = []
+    for (x0, y0, x1, y1) in cand[:20]:
+        pad = 8
+        box = (max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad))
+        crop = img.crop(box)
+        z = 4 if max(crop.width, crop.height) < 420 else 2
+        crop = crop.resize((crop.width * z, crop.height * z), Image.LANCZOS)
+        words = ocr.ocr_words(crop, min_conf=30.0, psm=6)
+        if not words:
+            words = ocr.ocr_words(crop, min_conf=30.0, psm=11)
+        if not words:
+            continue
+        for b in ocr.group_words(words):
+            blk = ocr.Block(
+                lines=b.lines,
+                x0=box[0] + b.x0 // z, y0=box[1] + b.y0 // z,
+                x1=box[0] + b.x1 // z, y1=box[1] + b.y1 // z,
+                conf=b.conf, words=b.words,
+            )
+            # airtight: never hand a block to the lettering pass that touches a
+            # painted box, so no painted bubble can be painted a second time
+            if any(_boxes_touch(blk.box, p) for p in painted):
+                log.info("interior candidate overlaps a painted box, dropped: %r",
+                         (blk.text or "")[:40])
+                continue
+            found.append(blk)
+    return found
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
@@ -786,6 +875,17 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, extra, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig)
             blocks = blocks + extra
+    if cfg.provider != "none":
+        inner = _interior_blocks(img_orig, cfg, painted)
+        if inner:
+            inner = _drop_nested(_merge_overlaps(inner, img_orig))
+            inner = [b for b in inner if not any(_boxes_touch(b.box, p) for p in painted)]
+        if inner:
+            rep.blocks += len(inner)
+            log.info("page %d interior blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in inner])
+            img = _letter_blocks(img, inner, cfg, translator, rep, number, painted, stats,
+                                 paint_boxes, orig=img_orig)
+            blocks = blocks + inner
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
