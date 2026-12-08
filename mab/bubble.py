@@ -213,6 +213,7 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
 
     use_reach = False
     panel = None
+    dark_ground = False
     if reach.any():
         area = float(reach.sum())
         ys, xs = np.where(reach)
@@ -273,11 +274,18 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
                 use_reach = True
                 local = np.zeros_like(dark)
                 local[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]] = True
-                fill = np.zeros_like(dark)
-                fill[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]] = True
+                # Only the letters need painting: the ground is already the
+                # panel's own dark. A solid rectangle mask was then eaten by the
+                # dark-ink protection below (on a black panel every dark pixel
+                # belongs to one component that reaches past the zone), which
+                # left hollow outlines of the white letters.
+                sub = np.zeros_like(dark)
+                sub[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]] = True
+                fill = ndimage.binary_dilation(sub & (gray > 120), iterations=2) & sub
+                if not fill.any():
+                    fill = sub
                 colour = tuple(int(v) for v in np.median(vals, axis=0))
-                if False:
-                    pass
+                dark_ground = True
     if not use_reach and panel is None:
         m = max(6, int(0.10 * bw_s))
         my = max(6, int(0.14 * bh_s))
@@ -426,14 +434,15 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
                 Image.fromarray((inside * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
             ) > 0
             m[~inside_full] = 0
-    m[(grey_full < 150) & ~zone] = 0
+    if not dark_ground:
+        m[(grey_full < 150) & ~zone] = 0
     # Inside the zone the rule above does not help: the zone is a rectangle and a
     # bubble outline is a curve, so the outline crosses the zone's left and right
     # edges and the paint shaved a nick out of it. Lettering never leaves the
     # block's own neighbourhood, so any dark component that reaches past the zone
     # is the artist's: keep it, and keep the soft edge two pixels off it.
     dark_full = grey_full < 150
-    if dark_full.any():
+    if dark_full.any() and not dark_ground:
         labels, count = ndimage.label(dark_full)
         if count:
             outside_ids = np.unique(labels[~zone & dark_full])
@@ -451,7 +460,13 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     # mostly the bubble's own colour, with a trace of the local shading: enough
     # to keep a light ground from looking like a hole, not enough for the blurred
     # ghost of the English to read through the paint
-    solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
+    # On a black panel the blurred crop is a bright ghost of the white letters,
+    # and blending it in left them visible as outlines under the paint. A dark
+    # ground is painted flat.
+    if dark_ground:
+        solid = Image.new("RGB", (cw, ch), colour)
+    else:
+        solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
 
