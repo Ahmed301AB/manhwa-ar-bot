@@ -163,8 +163,8 @@ class Translator:
     # Free-tier keys allow 20 requests per day per model. A model that answers
     # 429 with a per-day quota is dead until tomorrow, so it is never asked again
     # and the calls go to the models that still answer.
-    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3.5-flash-lite",
-                   "gemini-3-flash-preview", "gemini-flash-latest")
+    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3-flash-preview",
+                   "gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-flash-latest")
 
     def _count_call(self, model: str, kind: str, status) -> None:
         calls = getattr(self, "calls", None)
@@ -253,7 +253,7 @@ class Translator:
         answered three times. The budget is global, so concurrency still buys
         wall-clock time without spending the minute's allowance at once.
         """
-        rpm = int(os.environ.get("TRANSLATE_RPM", "8") or 8)
+        rpm = int(os.environ.get("TRANSLATE_RPM", "5") or 5)
         if rpm <= 0:
             return
         window = 60.0
@@ -290,9 +290,9 @@ class Translator:
         last = ""
         # a refused model is waited out, not written off: the whole chapter used
         # to lose its engine because one burst answer was read as a spent day
-        budget = float(os.environ.get("TRANSLATE_429_BUDGET", "150") or 150)
+        budget = float(os.environ.get("TRANSLATE_429_BUDGET", "300") or 300)
         deadline = time.time() + budget
-        rounds = int(os.environ.get("TRANSLATE_ROUNDS", "12") or 12)
+        rounds = int(os.environ.get("TRANSLATE_ROUNDS", "24") or 24)
         for _round in range(rounds):
             for model in self._live_models():
                 url = (
@@ -319,7 +319,10 @@ class Translator:
                         raw = (r.text or "")
                         delay = self._retry_delay(r)
                         daily = self._daily_quota_gone(r)
-                        cool = max(delay, 900) if daily else max(delay, 20)
+                        # a "per day" refusal is not a day here: the same model
+                        # answered again four minutes later, so the allowance is
+                        # a sliding one and the only thing to do is wait it out
+                        cool = min(max(delay, 20), 75)
                         log.warning(
                             "gemini %s 429 (%s, asks for %ss, cooling %ss): %s",
                             model, "day" if daily else "burst", delay, int(cool),
