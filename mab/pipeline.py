@@ -453,6 +453,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if paint_boxes is not None:
             paint_boxes.append(paint)
         log.info("paint p%d box=%s", number, paint)
+        # the report has to say, page by page, whether anything was painted from a
+        # line that is not clearly dialogue: one word-length token or none
+        if len(re.findall(r"[A-Za-z]{3,}", blk.text or "")) < 2:
+            log.warning("painted a doubtful source line: %r", (blk.text or "")[:40])
         painted.append(box)
         if ar.strip() == blk.text.strip():
             rep.untranslated.append(f"p{number}: {blk.text[:70]}")

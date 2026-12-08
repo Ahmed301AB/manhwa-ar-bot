@@ -50,6 +50,19 @@ You will receive a JSON array of strings. Reply with a JSON array of strings of 
 
 STYLES = {"msa": PROMPT_MSA, "fusha": PROMPT_MSA, "egyptian": PROMPT_EGYPTIAN, "masri": PROMPT_EGYPTIAN}
 
+# Each bubble is still one translation unit, so the mapping back to the page stays
+# one block in, one block out. The neighbours travel with it as context only: a
+# sentence split across two bubbles ("الأستاذ علي آر، و" then "لكن لتقييد حركته.")
+# read as two fragments until the model could see what came before and after.
+CONTEXT_NOTE = """You will receive a JSON array of objects. Each object has three fields:
+- "before": the text of the previous bubble on the page
+- "line": the line you must translate
+- "after": the text of the next bubble on the page
+
+Translate only "line". Use "before" and "after" to keep the dialogue flowing: when "line" continues a sentence from "before", translate it as that continuation (do not repeat what "before" said), and when "after" continues the sentence, end "line" so that the next bubble can carry on naturally. Never copy any part of "before" or "after" into your output.
+
+Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
+
 MAX_CHARS = 2600
 
 
@@ -91,6 +104,7 @@ class Translator:
                 self.cache = {}
         self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
+        self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE
         self.fallback_used = 0
         self.session = requests.Session()
         if cfg.proxy:
@@ -116,7 +130,7 @@ class Translator:
 
     def _gemini(self, texts: list[str]) -> list[str]:
         body = {
-            "contents": [{"role": "user", "parts": [{"text": self.prompt + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
+            "contents": [{"role": "user", "parts": [{"text": self.prompt_ctx + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
             "generationConfig": {"temperature": 0.35, "maxOutputTokens": 2048},
         }
         models: list[str] = []
@@ -180,7 +194,7 @@ class Translator:
                 "model": model,
                 "temperature": 0.35,
                 "messages": [
-                    {"role": "system", "content": self.prompt},
+                    {"role": "system", "content": self.prompt_ctx},
                     {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
                 ],
             },
@@ -243,10 +257,23 @@ class Translator:
         if self.provider == "google_free":
             return self._google_free(texts)
         if self.provider == "none":
-            return list(texts)
+            return [p["line"] if isinstance(p, dict) else p for p in texts]
         raise RuntimeError(f"unknown provider {self.provider!r}")
 
     # ------------------------------------------------------------------- api
+    def _context_payload(self, chunk, texts) -> list[dict]:
+        """One item per line: the line to translate, plus its neighbours as context."""
+        out = []
+        for i, t in chunk:
+            before = texts[i - 1] if i > 0 else ""
+            after = texts[i + 1] if i + 1 < len(texts) else ""
+            out.append({
+                "before": (before or "").strip()[:200],
+                "line": t,
+                "after": (after or "").strip()[:200],
+            })
+        return out
+
     def translate(self, texts: list[str]) -> list[str]:
         """Translate a list of lines, preserving order. Failures fall back to the English."""
         result = [""] * len(texts)
@@ -267,21 +294,22 @@ class Translator:
             while sum(len(x) for x in lines) > MAX_CHARS and len(lines) > 1:
                 lines = lines[: len(lines) // 2]
             chunk = chunk[: len(lines)]
+            payload = self._context_payload(chunk, texts)
             translated = None
             if self.provider == "gemini" and getattr(self, "_gemini_down", False):
                 try:
-                    translated = self._pollinations(lines)
+                    translated = self._pollinations(payload)
                     self.fallback_used += len(lines)
                 except Exception as exc0:  # noqa: BLE001
                     log.warning("pollinations after gemini: %s", exc0)
             try:
                 if translated is None:
-                    translated = self._translate_chunk(lines)
+                    translated = self._translate_chunk(payload)
             except Exception as exc:  # noqa: BLE001
                 log.warning("translation failed for %d lines: %s", len(lines), exc)
                 # a second engine keeps the Arabic fluent instead of literal
                 try:
-                    translated = self._pollinations(lines)
+                    translated = self._pollinations(payload)
                     self.fallback_used += len(lines)
                     log.info("pollinations covered %d lines", len(lines))
                 except Exception as exc1:  # noqa: BLE001
@@ -289,7 +317,7 @@ class Translator:
             if translated is None:
                 # a plain machine translation beats leaving English in the bubble
                 try:
-                    translated = self._google_free(lines)
+                    translated = self._google_free([t for _, t in chunk])
                     self.fallback_used += len(lines)
                 except Exception as exc2:  # noqa: BLE001
                     log.warning("fallback translation also failed: %s", exc2)
