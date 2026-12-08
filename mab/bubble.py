@@ -274,6 +274,22 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             m[:, edge] = 0
         if win[0] + int((cw - 1 - edge) * scale) >= W - 2:
             m[:, cw - 1 - edge] = 0
+    # and never paint dark art in the outer band of the page either: a bubble at
+    # the bottom of a strip was shaving a sliver off the drawing that runs to the
+    # page edge (the blurred mask edge crept past the text box)
+    band = 14
+    if win[0] < band or win[1] < band or win[0] + cw > W - band or win[1] + ch > H - band:
+        base = np.asarray(img.crop(win).convert("L")).astype(int)
+        edge_zone = np.zeros((ch, cw), bool)
+        if win[1] < band:
+            edge_zone[: max(0, band - win[1]), :] = True
+        if win[1] + ch > H - band:
+            edge_zone[max(0, ch - (win[1] + ch - (H - band))) :, :] = True
+        if win[0] < band:
+            edge_zone[:, : max(0, band - win[0])] = True
+        if win[0] + cw > W - band:
+            edge_zone[:, max(0, cw - (win[0] + cw - (W - band))) :] = True
+        m[edge_zone & (base < 110)] = 0
     mask = Image.fromarray(m)
     solid = Image.new("RGB", (cw, ch), colour)
     out = img.copy()

@@ -10,7 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
+
+try:
+    from scipy import ndimage
+except Exception:  # pragma: no cover - scipy is a hard requirement
+    ndimage = None
 
 from . import bubble, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
@@ -362,7 +367,7 @@ def _reread_short_blocks(img, blocks):
 
 
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
-                   paint_boxes=None):
+                   paint_boxes=None, orig=None):
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
@@ -389,6 +394,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if (blk.y1 - blk.y0) < 24 or (blk.x1 - blk.x0) < 34:
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
+                continue
+            if orig is not None and not _is_lettering(orig, blk.box):
+                # folds, shading or a sound effect: OCR read shapes, not words.
+                # Painting here put a white hole in the drawing with nonsense
+                # Arabic inside it, so the block is left exactly as drawn.
+                rep.skipped_sfx += 1
+                log.info("ink is not lettering, left as drawn: %r", (blk.text or "")[:40])
                 continue
             if _is_sfx(blk.text, blk.y1 - blk.y0):
                 rep.skipped_sfx += 1
@@ -510,32 +522,75 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
             ))
     blocks = _drop_nested(_merge_overlaps(blocks, img_orig))
     log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
-    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
+    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, orig=orig)
 
 
-def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
-    """Ink that was there before and is gone now, outside every painted box.
+def _is_lettering(orig: Image.Image, box) -> bool:
+    """True when the ink in `box` is lettering rather than a piece of the drawing.
 
-    A bubble's English is meant to go. The artist's drawing and lettering are
-    not, and nothing else on the page may be painted, so any dark ink that
-    disappeared outside the areas we painted is damage and is reported by box.
+    A line of text is a dozen small shapes sitting in one light area; a fold in
+    fabric, a shadow or a sound effect drawn over the art is one large connected
+    mass. OCR answers happily on folds and shading, and lettering those painted a
+    white hole in the drawing with nonsense Arabic inside it. A block that fails
+    this test is left exactly as drawn: no paint, no Arabic.
+
+    The test looks at the ink inside the biggest light area of the box (and, for
+    white lettering in a black box, inside the biggest dark area), so a block that
+    also happens to contain some artwork is judged on the panel, not on the art.
     """
-    oa = np.asarray(orig.convert("L")).astype(int)
-    ob = out.convert("L")
-    if ob.size != orig.size:
-        ob = ob.resize(orig.size, Image.LANCZOS)
-    na = np.asarray(ob).astype(int)
-    lost = (oa < 110) & (na > 225)
-    if not lost.any():
+    W, H = orig.size
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return False
+    a = np.asarray(orig.crop((x0, y0, x1, y1)).convert("L")).astype(int)
+    dark = a < 120
+    if int(dark.sum()) < 40 or ndimage is None:
+        return False
+    shares = []
+    for mask in (dark, ~dark):
+        if int(mask.sum()) < 40:
+            continue
+        lab, k = ndimage.label(mask)
+        sizes = np.bincount(lab.ravel())
+        sizes[0] = 0
+        big = int(sizes.argmax())
+        if big == 0:
+            continue
+        ys, xs = np.nonzero(lab == big)
+        # the panel this area covers, then the ink that sits in it
+        ry0, ry1 = ys.min(), ys.max() + 1
+        rx0, rx1 = xs.min(), xs.max() + 1
+        inner = ~mask[ry0:ry1, rx0:rx1]
+        n = int(inner.sum())
+        if n < 40:
+            continue
+        lab2, _k2 = ndimage.label(inner)
+        s2 = np.bincount(lab2.ravel())[1:]
+        if not len(s2):
+            continue
+        shares.append(float(s2.max()) / n)
+    if not shares:
+        return True
+    if min(shares) >= 0.7:
+        return False
+    # a thin line drawn across the art is one shape, not letters: in a small box
+    # that is a stray stroke OCR read as a word, never a line of dialogue
+    lab, _k3 = ndimage.label(dark)
+    sizes = np.bincount(lab.ravel())[1:]
+    if (x1 - x0) <= 200 and (y1 - y0) <= 120 and len(sizes) and sizes.max() / dark.sum() >= 0.9:
+        return False
+    return True
+
+
+def _clusters(mask, cell: int = 40, minpx: int = 300) -> list:
+    """Group the set pixels of `mask` into blobs of at least `minpx`, as boxes."""
+    if not mask.any():
         return []
-    H, W = lost.shape
-    allowed = np.zeros_like(lost)
-    for (x0, y0, x1, y1) in boxes:
-        allowed[max(0, y0 - 4) : min(H, y1 + 4), max(0, x0 - 4) : min(W, x1 + 4)] = True
-    stray = lost & ~allowed
-    cell = 40
-    cells = {}
-    ys, xs = np.nonzero(stray)
+    H, W = mask.shape
+    cells: dict = {}
+    ys, xs = np.nonzero(mask)
     for y, x in zip(ys, xs):
         cells.setdefault((y // cell, x // cell), []).append((y, x))
     seen, found = set(), []
@@ -553,10 +608,45 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
                     if n in cells and n not in seen:
                         seen.add(n)
                         stack.append(n)
-        if len(comp) >= 300:
+        if len(comp) >= minpx:
             ys2 = [c[0] for c in comp]
             xs2 = [c[1] for c in comp]
             found.append((min(xs2), min(ys2), max(xs2) + 1, max(ys2) + 1, len(comp)))
+    return sorted(found, key=lambda r: -r[4])
+
+
+def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
+    """Ink that was there before and is gone now, reported by box.
+
+    A bubble's English is meant to go. The artist's drawing and lettering are
+    not, so two things count as damage: any dark ink that disappeared outside a
+    painted box, and any ink that belonged to a large solid mass - a fold, a
+    shadow, a sound effect drawn over the art - even inside one, because erasing
+    that leaves a white hole in the drawing.
+    """
+    oa = np.asarray(orig.convert("L")).astype(int)
+    ob = out.convert("L")
+    if ob.size != orig.size:
+        ob = ob.resize(orig.size, Image.LANCZOS)
+    na = np.asarray(ob).astype(int)
+    dark = oa < 110
+    lost = dark & (na > 225)
+    if not lost.any():
+        return []
+    H, W = lost.shape
+    allowed = np.zeros_like(lost)
+    for (x0, y0, x1, y1) in boxes:
+        allowed[max(0, y0 - 4) : min(H, y1 + 4), max(0, x0 - 4) : min(W, x1 + 4)] = True
+    found = [(b[0], b[1], b[2], b[3], b[4], "lost") for b in _clusters(lost & ~allowed)]
+    # thick ink: what survives an erosion is a solid mass, not a letter stroke
+    thick = np.asarray(
+        Image.fromarray(dark.astype(np.uint8) * 255).filter(ImageFilter.MinFilter(9))
+    ) > 128
+    if thick.any():
+        near = np.asarray(
+            Image.fromarray(thick.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(9))
+        ) > 128
+        found += [(b[0], b[1], b[2], b[3], b[4], "art") for b in _clusters(lost & near, minpx=400)]
     return sorted(found, key=lambda r: -r[4])
 
 
@@ -580,14 +670,15 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     painted: list[tuple[int, int, int, int]] = []
     paint_boxes: list[tuple[int, int, int, int]] = []
     _t2 = time.time()
-    img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes)
+    img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes, orig=img_orig)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
         # outside a painted box is damage, and it outranks any English left over
-        for (x0, y0, x1, y1, px) in _ink_check(img_orig, img, paint_boxes):
-            rep.ink_damage.append(f"p{number}: ink lost at ({x0},{y0})-({x1},{y1}) {px}px")
-            log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d", number, x0, y0, x1, y1, px)
+        for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes):
+            rep.ink_damage.append(f"p{number}: {kind} lost at ({x0},{y0})-({x1},{y1}) {px}px")
+            log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d kind=%s",
+                        number, x0, y0, x1, y1, px, kind)
     stats["draw"] = stats.get("draw", 0.0) + (time.time() - _t2)
     if verify:
         rep.leftover_english.extend(f"p{number}: {t}" for t in leftover_english(img, cfg))
