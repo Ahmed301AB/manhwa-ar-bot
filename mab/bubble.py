@@ -117,12 +117,7 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     # the rest of the English would stay under the Arabic. The flood stays inside
     # the bubble outline, so a wider window cannot leak into a neighbour.
     pad_x = max(12, int(0.45 * bw))
-    # A wide, short block is one line of a multi-line bubble: the rest of the
-    # bubble sits below it, and anything outside the window can never be painted,
-    # so its English would stay under the Arabic. A block that is not wide and
-    # short gets the tight window, which is what keeps the paint off the artwork.
-    wide_line = bw >= 2.5 * bh
-    pad_y = max(12, int((2.20 if wide_line else 0.55) * bh))
+    pad_y = max(12, int(0.55 * bh))
     win = (max(0, x0 - pad_x), max(0, y0 - pad_y), min(W, x1 + pad_x), min(H, y1 + pad_y))
 
     crop = img.crop(win)
@@ -163,10 +158,7 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # a shout bubble holds three lines while OCR reads one, so its light
         # region can be many times the text box; the paint is still bounded by
         # the clip below, so a generous ceiling only helps reach the rest.
-        # one line of a three-line bubble covers a small part of its own interior,
-        # so that case gets a wider ceiling; the tight window still bounds it.
-        ceiling = 20.0 if wide_line else 6.0
-        if area >= 0.45 * bbox_area and bbox_area <= r_area <= ceiling * bbox_area:
+        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 6.0 * bbox_area:
             use_reach = True
 
     if use_reach:
@@ -281,7 +273,14 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         win[1] + int(text_box_small[3] * scale) - 3,
     )
     tb = (max(0, tb[0]), max(0, tb[1]), min(W, max(tb[0] + 20, tb[2])), min(H, max(tb[1] + 14, tb[3])))
-    return out, tb, colour
+    # where the paint actually landed, in page coordinates: the ink check uses it
+    # to tell a wanted erasure (inside a painted box) from damage (outside one)
+    ys_p, xs_p = np.where(fill)
+    paint = (
+        win[0] + int(xs_p.min() * scale), win[1] + int(ys_p.min() * scale),
+        win[0] + int((xs_p.max() + 1) * scale), win[1] + int((ys_p.max() + 1) * scale),
+    )
+    return out, tb, colour, paint
 
 
 def same_light(img: Image.Image, a, b) -> bool:

@@ -42,6 +42,7 @@ class Report:
     skipped_credit: int = 0
     skipped_sfx: int = 0
     skipped_no_bubble: int = 0
+    ink_damage: list[str] = field(default_factory=list)
     seconds: float = 0.0
     provider: str = ""
 
@@ -360,7 +361,8 @@ def _reread_short_blocks(img, blocks):
     return out
 
 
-def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
+def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
+                   paint_boxes=None):
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
@@ -424,7 +426,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
             rep.skipped_no_bubble += 1
             log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
             continue
-        img, box, colour = covered
+        img, box, colour, paint = covered
+        if paint_boxes is not None:
+            paint_boxes.append(paint)
+        log.info("paint p%d box=%s", number, paint)
         painted.append(box)
         if ar.strip() == blk.text.strip():
             rep.untranslated.append(f"p{number}: {blk.text[:70]}")
@@ -508,6 +513,53 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
     return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
 
 
+def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
+    """Ink that was there before and is gone now, outside every painted box.
+
+    A bubble's English is meant to go. The artist's drawing and lettering are
+    not, and nothing else on the page may be painted, so any dark ink that
+    disappeared outside the areas we painted is damage and is reported by box.
+    """
+    oa = np.asarray(orig.convert("L")).astype(int)
+    ob = out.convert("L")
+    if ob.size != orig.size:
+        ob = ob.resize(orig.size, Image.LANCZOS)
+    na = np.asarray(ob).astype(int)
+    lost = (oa < 110) & (na > 225)
+    if not lost.any():
+        return []
+    H, W = lost.shape
+    allowed = np.zeros_like(lost)
+    for (x0, y0, x1, y1) in boxes:
+        allowed[max(0, y0 - 4) : min(H, y1 + 4), max(0, x0 - 4) : min(W, x1 + 4)] = True
+    stray = lost & ~allowed
+    cell = 40
+    cells = {}
+    ys, xs = np.nonzero(stray)
+    for y, x in zip(ys, xs):
+        cells.setdefault((y // cell, x // cell), []).append((y, x))
+    seen, found = set(), []
+    for key in list(cells):
+        if key in seen:
+            continue
+        stack, comp = [key], []
+        seen.add(key)
+        while stack:
+            cy, cx = stack.pop()
+            comp.extend(cells[(cy, cx)])
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    n = (cy + dy, cx + dx)
+                    if n in cells and n not in seen:
+                        seen.add(n)
+                        stack.append(n)
+        if len(comp) >= 300:
+            ys2 = [c[0] for c in comp]
+            xs2 = [c[1] for c in comp]
+            found.append((min(xs2), min(ys2), max(xs2) + 1, max(ys2) + 1, len(comp)))
+    return sorted(found, key=lambda r: -r[4])
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
@@ -526,10 +578,16 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     rep.blocks += len(blocks)
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     painted: list[tuple[int, int, int, int]] = []
+    paint_boxes: list[tuple[int, int, int, int]] = []
     _t2 = time.time()
-    img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats)
+    img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
+        # the art check runs after every change to the page: ink that went away
+        # outside a painted box is damage, and it outranks any English left over
+        for (x0, y0, x1, y1, px) in _ink_check(img_orig, img, paint_boxes):
+            rep.ink_damage.append(f"p{number}: ink lost at ({x0},{y0})-({x1},{y1}) {px}px")
+            log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d", number, x0, y0, x1, y1, px)
     stats["draw"] = stats.get("draw", 0.0) + (time.time() - _t2)
     if verify:
         rep.leftover_english.extend(f"p{number}: {t}" for t in leftover_english(img, cfg))
