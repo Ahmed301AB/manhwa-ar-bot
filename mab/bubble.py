@@ -55,6 +55,34 @@ def _dilate(mask: np.ndarray, n: int = 1) -> np.ndarray:
     return out
 
 
+def _outside(mask: np.ndarray) -> np.ndarray:
+    """Cells reachable from the window border without crossing `mask`."""
+    free = ~mask
+    seen = np.zeros_like(mask)
+    seen[0, :] |= free[0, :]
+    seen[-1, :] |= free[-1, :]
+    seen[:, 0] |= free[:, 0]
+    seen[:, -1] |= free[:, -1]
+    frontier = seen.copy()
+    for _ in range(max(mask.shape) + 2):
+        grown = frontier.copy()
+        grown[1:, :] |= frontier[:-1, :]
+        grown[:-1, :] |= frontier[1:, :]
+        grown[:, 1:] |= frontier[:, :-1]
+        grown[:, :-1] |= frontier[:, 1:]
+        grown[1:, 1:] |= frontier[:-1, :-1]
+        grown[:-1, :-1] |= frontier[1:, 1:]
+        grown[1:, :-1] |= frontier[:-1, 1:]
+        grown[:-1, 1:] |= frontier[1:, :-1]
+        grown &= free
+        grown &= ~seen
+        if not grown.any():
+            break
+        seen |= grown
+        frontier = grown
+    return seen
+
+
 def _seed_near(light: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, int] | None:
     x0, y0, x1, y1 = box
     sub = light[y0:y1, x0:x1]
@@ -305,6 +333,24 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         win[0] + int((xs_p.max() + 1) * scale), win[1] + int((ys_p.max() + 1) * scale),
     )
 
+    if use_reach:
+        # The bubble's own outline is dark ink just outside its interior, and the
+        # blur, the max-filter core and the dark-pixel sweep all reached across it:
+        # bubbles came out with their borders eaten and the art around them gone.
+        # Everything inside the light region is fair game (that is the lettering's
+        # own hole); dark ink outside it is the artist's and is never painted.
+        inside = ~_outside(local)
+        if inside.sum() >= 0.30 * max(1, local.sum()):
+            inside_full = np.asarray(
+                Image.fromarray((inside * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
+            ) > 0
+            grey_full = np.asarray(img.crop(win).convert("L")).astype(int)
+            keep = (grey_full < 120) & ~_dilate(inside_full, 2)
+            m[keep] = 0
+            # and the paint never leaves the bubble's own interior at all: a light
+            # halo was landing on the art beside a bubble whose text box ran past
+            # its outline
+            m[~_dilate(inside_full, 2)] = 0
     mask = Image.fromarray(m)
     # Paint with the local shading, not a flat rectangle: a light ground or a
     # shaded panel around a bubble was being flattened to pure white, which reads
@@ -312,7 +358,10 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     # blurred copy of the area keeps the light and shade, and a white bubble stays
     # white because its own area is white.
     soft = img.crop(win).filter(ImageFilter.GaussianBlur(max(6, min(cw, ch) // 10)))
-    solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.55)
+    # mostly the bubble's own colour, with a trace of the local shading: enough
+    # to keep a light ground from looking like a hole, not enough for the blurred
+    # ghost of the English to read through the paint
+    solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
 

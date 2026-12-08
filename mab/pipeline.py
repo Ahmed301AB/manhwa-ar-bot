@@ -637,7 +637,7 @@ def _clusters(mask, cell: int = 40, minpx: int = 300) -> list:
     return sorted(found, key=lambda r: -r[4])
 
 
-def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
+def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | None = None) -> list:
     """Ink that was there before and is gone now, reported by box.
 
     A bubble's English is meant to go. The artist's drawing and lettering are
@@ -663,6 +663,17 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
     for (x0, y0, x1, y1) in boxes:
         allowed[max(0, y0 - 4) : min(H, y1 + 4), max(0, x0 - 4) : min(W, x1 + 4)] = True
     found = [(b[0], b[1], b[2], b[3], b[4], "lost") for b in _clusters(lost & ~allowed)]
+    # The English inside a painted box is meant to go, but so is a bubble's own
+    # outline and any art the paint reaches: excluding whole boxes hid exactly
+    # where the damage happens. Inside a box, only the lettering may disappear,
+    # so ink that was never under a text block and is gone now is reported too.
+    if blocks:
+        lettering = np.zeros_like(lost)
+        for blk in blocks:
+            bx0, by0, bx1, by1 = blk.box
+            lettering[max(0, by0 - 10) : min(H, by1 + 10), max(0, bx0 - 10) : min(W, bx1 + 10)] = True
+        inside = lost & allowed & ~lettering
+        found += [(b[0], b[1], b[2], b[3], b[4], "lost-inbox") for b in _clusters(inside, minpx=120)]
     return sorted(found, key=lambda r: -r[4])
 
 
@@ -691,7 +702,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
         # outside a painted box is damage, and it outranks any English left over
-        for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes):
+        for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes, blocks):
             rep.ink_damage.append(f"p{number}: {kind} lost at ({x0},{y0})-({x1},{y1}) {px}px")
             log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d kind=%s",
                         number, x0, y0, x1, y1, px, kind)
