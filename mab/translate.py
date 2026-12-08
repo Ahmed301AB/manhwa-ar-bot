@@ -132,6 +132,11 @@ class Translator:
         # requests.Session is not meant to be shared across threads
         self._local = threading.local()
         self._cache_lock = threading.Lock()
+        # model calls are paced and a refused model cools down instead of dying:
+        # four pages asking in the same second is a burst, not a spent day
+        self._pace_times: list[float] = []
+        self._cool_until: dict[str, float] = {}
+        self._gemini_down_until = 0.0
         self.session = requests.Session()
         if cfg.proxy:
             self.session.proxies.update({"http": cfg.proxy, "https": cfg.proxy})
@@ -202,13 +207,18 @@ class Translator:
         return False
 
     def _mark_dead(self, model: str, r) -> bool:
-        """Remember a model whose daily quota is gone. True when it was marked."""
+        """Retire a model name this key cannot call at all. True when retired.
+
+        A 429 never retires a model: it cools it down. Marking a model dead for
+        the day on one burst answer is what emptied the whole model list two
+        seconds after flash-lite had answered 200 three times.
+        """
         dead = getattr(self, "_dead_models", None)
         if dead is None:
             dead = self._dead_models = set()
-        if r.status_code == 404 or (r.status_code == 429 and self._daily_quota_gone(r)):
+        if r.status_code == 404:
             if model not in dead:
-                log.warning("gemini %s is out for the day (HTTP %s), not asked again", model, r.status_code)
+                log.warning("gemini %s does not exist for this key (HTTP 404), not asked again", model)
             dead.add(model)
             return True
         return False
@@ -227,33 +237,75 @@ class Translator:
         dead = getattr(self, "_dead_models", set())
         out: list = []
         for name in tuple(self.TEXT_MODELS) + tuple(extra) + (self.cfg.gemini_model,):
-            if name and name not in out and name not in dead:
+            if name and name not in out and name not in dead and not self._cooling(name):
                 out.append(name)
         return out
+
+    # ------------------------------------------------------------------ pacing
+    _PACE_LOCK = threading.Lock()
+
+    def _pace(self) -> None:
+        """Hold every page thread to one shared requests-per-minute budget.
+
+        The free tier counts requests per minute per model. Four pages asking at
+        the same instant is a burst that no single page would make, and the
+        burst is what came back 429 three seconds into a run that had just been
+        answered three times. The budget is global, so concurrency still buys
+        wall-clock time without spending the minute's allowance at once.
+        """
+        rpm = int(os.environ.get("TRANSLATE_RPM", "8") or 8)
+        if rpm <= 0:
+            return
+        window = 60.0
+        with Translator._PACE_LOCK:
+            for _ in range(2):
+                now = time.time()
+                while self._pace_times and now - self._pace_times[0] > window:
+                    self._pace_times.pop(0)
+                if len(self._pace_times) < rpm:
+                    break
+                wait = window - (now - self._pace_times[0]) + 0.2
+                log.info("pacing: %d calls inside the last minute, waiting %.1fs",
+                         len(self._pace_times), max(wait, 0.2))
+                time.sleep(max(wait, 0.2))
+            self._pace_times.append(time.time())
+
+    def _cool(self, model: str, seconds: float) -> None:
+        until = time.time() + max(5.0, float(seconds))
+        self._cool_until[model] = max(self._cool_until.get(model, 0.0), until)
+
+    def _cooling(self, model: str) -> bool:
+        return self._cool_until.get(model, 0.0) > time.time()
+
+    def _soonest_cooldown(self) -> float:
+        now = time.time()
+        left = [v - now for v in self._cool_until.values() if v > now]
+        return min(left) if left else 0.0
 
     def _gemini(self, texts: list[str]) -> list[str]:
         body = {
             "contents": [{"role": "user", "parts": [{"text": self.prompt_ctx + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
             "generationConfig": {"temperature": 0.35, "maxOutputTokens": 8192},
         }
-        models = self._live_models()
         last = ""
-        for attempt in range(2):
-            for model in models:
-                if model in getattr(self, "_dead_models", set()):
-                    continue
+        # a refused model is waited out, not written off: the whole chapter used
+        # to lose its engine because one burst answer was read as a spent day
+        budget = float(os.environ.get("TRANSLATE_429_BUDGET", "150") or 150)
+        deadline = time.time() + budget
+        rounds = int(os.environ.get("TRANSLATE_ROUNDS", "12") or 12)
+        for _round in range(rounds):
+            for model in self._live_models():
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{model}:generateContent"
                 )
                 # 500 and 503 mean the provider is busy, not that the model is
-                # gone. Walking to the next model on a busy reply is how chapter
-                # 22 ended up lettered by the machine fallback: flash-lite was
-                # serving all run, it just answered 503 twenty times. Retry the
-                # same model a bounded number of times, then move on as before.
+                # gone. Retry the same model a bounded number of times, then move
+                # on as before.
                 max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "2"))
                 tries = 0
                 while True:
+                    self._pace()
                     r = self._sess.post(
                         url,
                         # the documented REST way to send a Gemini key; works for both
@@ -263,14 +315,21 @@ class Translator:
                         timeout=90,
                     )
                     self._count_call(model, "translate", r.status_code)
-                    if r.status_code == 429 and self._daily_quota_gone(r):
-                        break  # the day is spent: no wait is worth it
-                    if r.status_code in (429, 500, 503) and tries + 1 < max_tries:
+                    if r.status_code == 429:
+                        raw = (r.text or "")
+                        delay = self._retry_delay(r)
+                        daily = self._daily_quota_gone(r)
+                        cool = max(delay, 900) if daily else max(delay, 20)
+                        log.warning(
+                            "gemini %s 429 (%s, asks for %ss, cooling %ss): %s",
+                            model, "day" if daily else "burst", delay, int(cool),
+                            " ".join(raw.split())[:220],
+                        )
+                        self._cool(model, cool)
+                        break
+                    if r.status_code in (500, 503) and tries + 1 < max_tries:
                         tries += 1
-                        if r.status_code == 429:
-                            wait = max(1, min(self._retry_delay(r) or 20, 60))
-                        else:
-                            wait = 2 * (2 ** (tries - 1))
+                        wait = 2 * (2 ** (tries - 1))
                         log.info(
                             "gemini %s busy (HTTP %s), retry %d/%d in %ss",
                             model, r.status_code, tries, max_tries - 1, wait,
@@ -305,13 +364,20 @@ class Translator:
                     log.warning("gemini %s busy/unavailable (%s), next model", model, r.status_code)
                     continue
                 raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
-            models = self._live_models()
-            if not models:
+            left = deadline - time.time()
+            soon = self._soonest_cooldown()
+            if not self._live_models() and soon and left > 1:
+                nap = min(soon + 1.0, left, 90.0)
+                log.info("every gemini model is cooling down, waiting %.0fs", nap)
+                time.sleep(max(nap, 1.0))
+                continue
+            if left <= 1:
                 break
             time.sleep(4)
-        # every model refused: stop paying the model walk on every batch of the
-        # chapter and let the caller move to another provider
+        # out of budget: stop paying the model walk on every batch of the chapter
+        # for two minutes, then let a later page try the engine again
         self._gemini_down = True
+        self._gemini_down_until = time.time() + 120
         raise RuntimeError(f"Gemini kept failing: {last}")
 
     READ_PROMPT = (
@@ -527,6 +593,11 @@ class Translator:
         """
         if not (text or "").strip():
             return ""
+        if (self.provider == "gemini" and getattr(self, "_gemini_down", False)
+                and time.time() < getattr(self, "_gemini_down_until", 0.0)):
+            # the engine is in its cooldown: a single line is not worth another
+            # two-minute wait, the page batch will try again after it
+            return ""
         payload = self._context_payload([(0, text)], [text])
         try:
             out = self._translate_chunk(payload)
@@ -584,7 +655,9 @@ class Translator:
             chunk = chunk[: len(lines)]
             payload = self._context_payload(chunk, texts)
             translated = None
-            if self.provider == "gemini" and getattr(self, "_gemini_down", False):
+            gemini_down = (getattr(self, "_gemini_down", False)
+                           and time.time() < getattr(self, "_gemini_down_until", 0.0))
+            if self.provider == "gemini" and gemini_down:
                 try:
                     translated = self._pollinations(payload)
                     self.fallback_used += len(lines)
