@@ -624,6 +624,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 log.info("leave as drawn (sound effect): %r", blk.text[:40])
                 continue
             ar = render.fit_for_bubble(render.drop_missing(render.sanitize(ar or ""), cfg.font_path))
+            # a model answer can carry latin letters through into the drawing:
+            # pages 11 and 13 of chapter 19 show "ALL" lettered large inside a
+            # bubble next to the Arabic. Latin never belongs on the page, so it
+            # is dropped from the line before it is drawn.
+            if re.search(r"[A-Za-z]", ar or ""):
+                ar = " ".join(re.sub(r"[A-Za-z]+", " ", ar).split())
+                log.info("dropped latin from a line: %r", ar[:60])
             if not ar:
                 # the models answer nothing at all for a bare word, which left a
                 # bubble reading "YOU..." in English. One word with no sentence
