@@ -287,7 +287,14 @@ def _bubble_blocks(img, cfg) -> list:
             continue
         crop = img.crop((x0, y0, x1, y1))
         crop = crop.resize((crop.width * 3, crop.height * 3), Image.LANCZOS)
-        for b in ocr.group_words(ocr.ocr_words(crop, min_conf=25.0)):
+        words = ocr.ocr_words(crop, min_conf=25.0)
+        if not words:
+            # the sparse-text pass answers nothing at all for a short, slanted
+            # line: "But..." inside a small ellipse came back as "a." at
+            # confidence 19 and the bubble stayed English. A single-block read
+            # of the same crop finds it at confidence 79.
+            words = ocr.ocr_words(crop, min_conf=25.0, psm=6)
+        for b in ocr.group_words(words):
             blocks.append(ocr.Block(
                 lines=b.lines,
                 x0=x0 + b.x0 // 3, y0=y0 + b.y0 // 3,
@@ -690,6 +697,55 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | 
     return sorted(found, key=lambda r: -r[4])
 
 
+def _missed_blocks(img, cfg, blocks, painted) -> list:
+    """Read lettering that both the page pass and the bubble pass missed.
+
+    A short slanted line inside a small ellipse ("But...") came back as noise
+    from every whole-region read, because the crop around it also held a brush
+    stroke and an explosion. Its own ink is clean: cluster the ink nobody has
+    read yet on a fine grid, so the line separates from the art around it, and
+    one single-line read of that tight crop finds it at confidence 79. Anything
+    this finds still goes through every guard in _letter_blocks, so art and
+    sound effects are refused exactly as before.
+    """
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    ink = a < 120
+    covered = np.zeros_like(ink)
+    for b in blocks:
+        covered[max(0, b.y0 - 6) : b.y1 + 6, max(0, b.x0 - 6) : b.x1 + 6] = True
+    for p in painted:
+        covered[max(0, p[1] - 4) : p[3] + 4, max(0, p[0] - 4) : p[2] + 4] = True
+    left = ink & ~covered
+    clusters = _grid_clusters(left, 16)
+    clusters.sort(key=lambda b: (b[3] - b[1]) * (b[2] - b[0]))
+    found = []
+    budget = 24
+    for (x0, y0, x1, y1) in clusters:
+        w, h = x1 - x0, y1 - y0
+        if w < 30 or h < 18 or w > 700 or h > 240:
+            continue
+        if int(left[y0:y1, x0:x1].sum()) < 60:
+            continue
+        if budget <= 0:
+            break
+        budget -= 1
+        pad = 10
+        box = (max(0, x0 - pad), max(0, y0 - pad), min(img.width, x1 + pad), min(img.height, y1 + pad))
+        crop = img.crop(box)
+        crop = crop.resize((crop.width * 3, crop.height * 3), Image.LANCZOS)
+        words = ocr.ocr_words(crop, min_conf=30.0, psm=6)
+        if not words:
+            continue
+        for b in ocr.group_words(words):
+            found.append(ocr.Block(
+                lines=b.lines,
+                x0=box[0] + b.x0 // 3, y0=box[1] + b.y0 // 3,
+                x1=box[0] + b.x1 // 3, y1=box[1] + b.y1 // 3,
+                conf=b.conf, words=b.words,
+            ))
+    return found
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
@@ -711,6 +767,15 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     paint_boxes: list[tuple[int, int, int, int]] = []
     _t2 = time.time()
     img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes, orig=img_orig)
+    if cfg.provider != "none":
+        extra = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
+        if extra:
+            extra = _drop_nested(_merge_overlaps(extra, img_orig))
+            rep.blocks += len(extra)
+            log.info("page %d missed blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in extra])
+            img = _letter_blocks(img, extra, cfg, translator, rep, number, painted, stats,
+                                 paint_boxes, orig=img_orig)
+            blocks = blocks + extra
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away

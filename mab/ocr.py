@@ -143,7 +143,8 @@ def _iou(a: Word, b: Word) -> float:
     return inter / max(union, 1)
 
 
-def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0) -> list[Word]:
+def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0,
+              psm: int = 11) -> list[Word]:
     """OCR the page in horizontal tiles (a 700x8000 strip does not fit in one pass).
 
     Tesseract cost follows pixel count, so an optional `scale` runs it on a
@@ -163,7 +164,7 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0) ->
     while y < H:
         y1 = min(H, y + TILE_H)
         tile = gray.crop((0, y, W, y1))
-        tile_words = _run_tsv(tile)
+        tile_words = _run_tsv(tile, psm=psm)
         # white lettering on a dark panel or a black ad banner: OCR the negative
         # of the dark bands only, so a mostly-white page is not OCRed twice
         tile_arr = np.asarray(tile)
