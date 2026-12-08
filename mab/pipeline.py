@@ -423,6 +423,82 @@ def _stray_digit(arabic: str, english: str) -> bool:
     return bool(digits(arabic) - digits(english))
 
 
+def _stray_ink_pass(img, orig, regions, painted, number, rep):
+    """Erase the letters a line's paint missed.
+
+    A line is painted over its OCR box, and the box can stop a letter short:
+    chapter 19 kept an "IN" in the middle of the Arabic on page 2, and "UP" and
+    "EN" on page 4. Those leftovers sit inside a bubble, are small, and are
+    close to a line already lettered, so they are erased rather than read
+    again. Our own Arabic is drawn inside a painted box, so it is never a
+    candidate.
+    """
+    if not regions or not painted:
+        return img
+    from scipy import ndimage
+
+    a = np.asarray(orig.convert("L")).astype(np.int16)
+    H, W = a.shape
+    dark = a < 120
+    lab, n = ndimage.label(dark)
+    if n == 0:
+        return img
+    objs = ndimage.find_objects(lab)
+    sizes = ndimage.sum(dark, lab, index=np.arange(1, n + 1))
+    arr = np.array(img)
+    killed = 0
+    for i, sl in enumerate(objs):
+        if sl is None or sizes[i] < 8 or sizes[i] > 420:
+            continue
+        y0, y1 = sl[0].start, sl[0].stop
+        x0, x1 = sl[1].start, sl[1].stop
+        h, w = y1 - y0, x1 - x0
+        if h < 5 or h > 46 or w < 2 or w > 90:
+            continue
+        box = (x0, y0, x1, y1)
+        inside = None
+        for (bx0, by0, bx1, by1) in regions:
+            if x0 >= bx0 + 5 and y0 >= by0 + 5 and x1 <= bx1 - 5 and y1 <= by1 - 5:
+                inside = (bx0, by0, bx1, by1)
+                break
+        if inside is None:
+            continue
+        if any(_boxes_touch(box, p) for p in painted):
+            continue
+        near = False
+        for p in painted:
+            if not (p[0] < inside[2] and p[2] > inside[0]
+                    and p[1] < inside[3] and p[3] > inside[1]):
+                continue
+            ph = max(8, p[3] - p[1])
+            # a leftover letter sits on the same text line as a painted box: it
+            # shares that box's vertical band and lies within a couple of line
+            # heights of it, however far the OCR box stopped short
+            ov = min(y1, p[3]) - max(y0, p[1])
+            gap = max(0, max(p[0] - x1, x0 - p[2]))
+            if ov >= 0.4 * min(h, ph) and gap <= 2.5 * ph:
+                near = True
+                break
+        if not near:
+            continue
+        px0, py0 = max(0, x0 - 6), max(0, y0 - 6)
+        px1, py1 = min(W, x1 + 6), min(H, y1 + 6)
+        win = a[py0:py1, px0:px1]
+        if float((win > 200).mean()) < 0.55:
+            continue
+        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == i + 1, iterations=4)
+        light_px = win[win > 200]
+        colour = int(np.median(light_px)) if light_px.size else 240
+        patch = arr[py0:py1, px0:px1]
+        patch[m] = colour
+        killed += 1
+        log.info("p%d: erased a stray letter at %s", number, box)
+    if killed:
+        img = Image.fromarray(arr)
+        rep.cleaned = getattr(rep, "cleaned", 0) + killed
+    return img
+
+
 def _clip_to_bubble(box, regions, frac=0.06):
     """Keep the lettering inside the bubble that holds it.
 
@@ -1561,6 +1637,9 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # bubble after every other pass is lettered by it.
         img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
                              painted, paint_boxes, bubbles)
+        # a line's paint can stop a letter short, leaving "IN" or "UP" inside an
+        # otherwise Arabic bubble: clear those leftovers here, last
+        img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
         # the art check runs after every change to the page: ink that went away
         # outside a painted box is damage, and it outranks any English left over
         for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes, blocks):
