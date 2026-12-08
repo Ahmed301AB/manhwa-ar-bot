@@ -84,9 +84,13 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'gemini' }}
-          # the last-resort model in the chain: flash-lite is the one this key can
-          # actually call; gemini-flash-latest is capped at 20 requests a day
-          GEMINI_MODEL: gemini-flash-lite-latest
+          # the model this key answers with most often today: flash-lite and
+          # flash-latest spend their day allowance early, gemma keeps serving
+          GEMINI_MODEL: gemma-4-31b-it
+          # six pages in flight so one page's model wait overlaps another page's
+          # tesseract run instead of queueing behind it
+          PAGE_WORKERS: "6"
+          PAGE_WINDOW: "12"
           MAX_PAGES: "60"
           MIN_OCR_CONF: "40"
           PAGE_TARGET_RATIO: "1.45"

@@ -332,7 +332,8 @@ class Translator:
                         )
                         self._cool(model, cool)
                         break
-                    if r.status_code in (500, 503) and tries + 1 < max_tries:
+                    other_live = [m for m in self._live_models() if m != model]
+                    if r.status_code in (500, 503) and not other_live and tries + 1 < max_tries:
                         tries += 1
                         wait = 2 * (2 ** (tries - 1))
                         log.info(
@@ -655,6 +656,14 @@ class Translator:
                 if t not in self.untranslated:
                     self.untranslated.append(t)
 
+        # the ship gate reads this list, and it has to be honest whatever engine
+        # answered: a line that came back still in English, or with no Arabic at
+        # all, is a line the chapter cannot ship
+        for i, t in enumerate(texts):
+            if t.strip() and not _ARABIC.search(result[i] or ""):
+                if t not in self.untranslated:
+                    self.untranslated.append(t)
+
     def translate(self, texts: list[str]) -> list[str]:
         """Translate a list of lines, preserving order. Failures fall back to the English."""
         result = [""] * len(texts)
@@ -713,6 +722,8 @@ class Translator:
                         continue
                     for i, t in chunk:
                         result[i] = t
+                        if t not in self.untranslated:
+                            self.untranslated.append(t)
                     continue
             for (i, src), dst in zip(chunk, translated):
                 dst = dst.strip() or src
