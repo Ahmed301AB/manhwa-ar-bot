@@ -1151,19 +1151,23 @@ def _best_line_read(crop):
     modes cost a few hundred milliseconds and turn those misses into text.
     """
     best, best_score, best_conf = "", -1.0, 0.0
-    for z in (3, 4):
+    # the cheap read answers for most lines; the other three exist for the ones
+    # it misses ("Ow~" is empty at psm 6, "Biigo~" needs psm 11), and a chapter
+    # is 130-odd lines, so paying for four reads on every line costs minutes
+    for z, psm in ((3, 6), (3, 11), (4, 6), (4, 11)):
         c = crop.resize((crop.width * z, crop.height * z), Image.LANCZOS)
-        for psm in (6, 11):
-            words = ocr.ocr_words(c, min_conf=20.0, psm=psm)
-            if not words:
-                continue
-            text = " ".join(w.text for w in words).strip()
-            if not text:
-                continue
-            sc = _read_score(text, words)
-            if sc > best_score:
-                conf = sum(getattr(w, "conf", 0.0) for w in words) / max(1, len(words))
-                best, best_score, best_conf = text, sc, conf
+        words = ocr.ocr_words(c, min_conf=20.0, psm=psm)
+        if not words:
+            continue
+        text = " ".join(w.text for w in words).strip()
+        if not text:
+            continue
+        sc = _read_score(text, words)
+        if sc > best_score:
+            conf = sum(getattr(w, "conf", 0.0) for w in words) / max(1, len(words))
+            best, best_score, best_conf = text, sc, conf
+        if best_score >= 2.5:
+            break
     return best, best_conf
 
 
