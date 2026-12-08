@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from scipy import ndimage
 
 from .ocr import Block
 
@@ -375,6 +376,20 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             ) > 0
             m[~inside_full] = 0
     m[(grey_full < 150) & ~zone] = 0
+    # Inside the zone the rule above does not help: the zone is a rectangle and a
+    # bubble outline is a curve, so the outline crosses the zone's left and right
+    # edges and the paint shaved a nick out of it. Lettering never leaves the
+    # block's own neighbourhood, so any dark component that reaches past the zone
+    # is the artist's: keep it, and keep the soft edge two pixels off it.
+    dark_full = grey_full < 150
+    if dark_full.any():
+        labels, count = ndimage.label(dark_full)
+        if count:
+            outside_ids = np.unique(labels[~zone & dark_full])
+            outside_ids = outside_ids[outside_ids > 0]
+            if len(outside_ids):
+                protect = np.isin(labels, outside_ids)
+                m[ndimage.binary_dilation(protect, iterations=2)] = 0
     mask = Image.fromarray(m)
     # Paint with the local shading, not a flat rectangle: a light ground or a
     # shaded panel around a bubble was being flattened to pure white, which reads

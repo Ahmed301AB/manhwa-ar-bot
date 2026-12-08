@@ -540,9 +540,24 @@ def _plausible_english(text: str) -> bool:
     t = (text or "").strip()
     if not t:
         return False
-    for tok in re.findall(r"[A-Za-z]+", t):
-        if len(tok) >= 3 and re.search(r"[aeiouyAEIOUY]", tok) and re.search(r"[bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ]", tok):
-            return True
+    words = [
+        tok for tok in re.findall(r"[A-Za-z]+", t)
+        if len(tok) >= 3
+        and re.search(r"[aeiouyAEIOUY]", tok)
+        and re.search(r"[bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ]", tok)
+    ]
+    # A real line of dialogue holds several words. One word-shaped token in a
+    # long string of scraps is the OCR reading of hatching or a sound effect:
+    # "Ni ISS ee hb J Sey Si Uy mo" passed on the strength of "ISS" alone and
+    # the paint that followed wiped the explosion behind it. Leaving a doubtful
+    # block in English is the cheap mistake; painting over the drawing is not.
+    if len(words) >= 2:
+        return len(words) >= 0.4 * len(re.findall(r"[A-Za-z]+", t))
+    if len(words) == 1:
+        # one real word, but only in a line short enough to be that word: a
+        # bare digit is a stroke of the art read as a numeral, and "7 Ni MOOD.
+        # SQ" was lettered as "7 ني مود. ميدان" on page 9
+        return len(re.findall(r"[A-Za-z]+", t)) <= 3 and not re.search(r"\d", t)
     key = re.sub(r"[^a-z]", "", t.lower())
     return key in _SHORT_LINES or key in _INTERJECTIONS
 
