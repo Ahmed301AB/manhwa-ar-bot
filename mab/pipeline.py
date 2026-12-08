@@ -1192,7 +1192,9 @@ def _best_line_read(crop):
         if sc > best_score:
             conf = sum(getattr(w, "conf", 0.0) for w in words) / max(1, len(words))
             best, best_score, best_conf = text, sc, conf
-        if best_score >= 2.5:
+        # stop as soon as a read would be lettered: the other three exist for
+        # the lines this one misses, and a chapter is 130-odd lines of them
+        if _residual_ok(best, best_conf):
             break
     return best, best_conf
 
