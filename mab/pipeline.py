@@ -522,7 +522,7 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
             ))
     blocks = _drop_nested(_merge_overlaps(blocks, img_orig))
     log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
-    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, orig=orig)
+    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, orig=img_orig)
 
 
 def _is_lettering(orig: Image.Image, box) -> bool:
