@@ -1082,9 +1082,11 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
     arabic = translator.translate([t[1] for t in todo])
     stats["translate"] = stats.get("translate", 0.0) + (time.time() - t0)
     for ((x0, y0, x1, y1), en, keep, (bx0, by0, bx1, by1), fallback), ar in zip(todo, arabic):
-        ar = render.fit_for_bubble(render.drop_missing(render.sanitize(ar or ""), cfg.font_path))
+        # these lines are hand-checked, so a one-word answer like "آخ" is a real
+        # line here and must not be dropped by the fragment filter
+        ar = render.drop_missing(render.sanitize(ar or ""), cfg.font_path)
         if not ar and fallback:
-            ar = render.fit_for_bubble(fallback)
+            ar = render.drop_missing(render.sanitize(fallback), cfg.font_path)
             log.warning("manual ink p%d: model gave nothing for %r, using %r", number, en[:40], ar)
         if not ar:
             log.warning("manual ink p%d: no arabic for %r", number, en[:40])
