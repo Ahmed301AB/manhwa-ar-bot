@@ -429,7 +429,6 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # WITH"), and lettering it on its own put a wrong word in the
             # bubble; only a phrase is trusted to the bubble path
             in_bubble = (bool(bubbles) and orig is not None
-                         and len((blk.text or "").split()) >= 2
                          and _inside_bubble(orig, blk.box, bubbles))
             if not force and _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
                 # a word on light ground inside a closed bubble outline is
@@ -849,14 +848,24 @@ def _bubble_regions(img) -> list:
     return cand
 
 
-def _inside_bubble(orig, box, regions, inset: int = 6) -> bool:
-    """A word on light ground, inside a bubble and not reaching its edge."""
+def _inside_bubble(orig, box, regions, inset: int = 4) -> bool:
+    """A word inside a bubble and not reaching its edge.
+
+    The light-ground test looks at the box grown by four pixels: the box of a
+    line of lettering is mostly ink by construction, and judging the line by
+    its own pixels refused every bold grunt bubble ("OW~", "KUROH!!") as a
+    sound effect, which left English inside a bubble.
+    """
     a = np.asarray(orig.convert("L")).astype(np.int16)
+    H, W = a.shape
     x0, y0, x1, y1 = box
+    px0, py0 = max(0, x0 - 4), max(0, y0 - 4)
+    px1, py1 = min(W, x1 + 4), min(H, y1 + 4)
+    light = float((a[py0:py1, px0:px1] > 232).mean())
     for (bx0, by0, bx1, by1) in regions:
         if (x0 >= bx0 + inset and y0 >= by0 + inset
                 and x1 <= bx1 - inset and y1 <= by1 - inset):
-            if float((a[y0:y1, x0:x1] > 232).mean()) >= 0.55:
+            if light >= 0.35:
                 return True
     return False
 
@@ -1121,6 +1130,181 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
     return img
 
 
+def _read_score(text: str, words: list) -> float:
+    """How much a reading looks like a line of dialogue rather than noise."""
+    toks = re.findall(r"[A-Za-z]+", text or "")
+    if not toks:
+        return -1.0
+    long_toks = [t for t in toks if len(t) >= 3]
+    single = [t for t in toks if len(t) == 1 and t.lower() not in ("a", "i")]
+    conf = sum(getattr(w, "conf", 0.0) for w in words) / max(1, len(words))
+    return (len(long_toks) * 1.0 + len(toks) * 0.25 - len(single) * 0.6
+            + min(conf, 100.0) / 200.0)
+
+
+def _best_line_read(crop):
+    """Read one line of hand lettering, keeping the best of four reads.
+
+    A single fixed read loses lines that matter: "Ow~" comes back empty at psm 6
+    and "THEN...!" comes back empty at psm 6 on some pages, while psm 11 reads
+    "Biigo~" where psm 6 reads nothing. Two zooms and two page-segmentation
+    modes cost a few hundred milliseconds and turn those misses into text.
+    """
+    best, best_score, best_conf = "", -1.0, 0.0
+    for z in (3, 4):
+        c = crop.resize((crop.width * z, crop.height * z), Image.LANCZOS)
+        for psm in (6, 11):
+            words = ocr.ocr_words(c, min_conf=20.0, psm=psm)
+            if not words:
+                continue
+            text = " ".join(w.text for w in words).strip()
+            if not text:
+                continue
+            sc = _read_score(text, words)
+            if sc > best_score:
+                conf = sum(getattr(w, "conf", 0.0) for w in words) / max(1, len(words))
+                best, best_score, best_conf = text, sc, conf
+    return best, best_conf
+
+
+def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, paint_boxes, regions):
+    """Letter whatever Latin is still sitting inside a bubble, found not listed.
+
+    Chapter 21 needed eight boxes typed by eye for lines the detector never
+    emitted: bubbles whose white runs out into the page, grunt bubbles refused
+    as sound effects, and lines a later pass read back as its own Arabic. The
+    method that fixed them by hand is the method here, with the boxes found on
+    the page instead of typed:
+
+      * the bubble interiors come from _bubble_regions;
+      * ink that is still dark there and not already painted is the leftover;
+      * inside it a dark component is lettering when it does not reach the
+        bubble's edge, is smaller than a third of the bubble in both directions,
+        is wider than a hairline and bigger than a speck of the outline's spray:
+        what is left is letters, and the bubble's own ring is dropped;
+      * the letters are read line by line, translated, whitened with a mask wide
+        enough to take their JPEG halo, filled flat with the bubble's own paper
+        colour, and the Arabic is drawn into the space they leave;
+      * every filled box is registered as painted, so no later pass reads the
+        new Arabic as Latin and letters a transliteration over it.
+    """
+    from scipy import ndimage
+
+    if not regions:
+        return img
+    a = np.asarray(orig.convert("L")).astype(np.int16)
+    a_now = np.asarray(img.convert("L")).astype(np.int16)
+    H, W = a.shape
+    todo = []
+    budget = 30
+    for (x0, y0, x1, y1) in regions:
+        if budget <= 0:
+            break
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(W, x1), min(H, y1)
+        if x1 - x0 < 40 or y1 - y0 < 30:
+            continue
+        patch = a[y0:y1, x0:x1]
+        bh, bw = patch.shape
+        ink = (patch < 150) | (a_now[y0:y1, x0:x1] < 150)
+        # never read back what this page has already lettered
+        for p in painted:
+            ix0, iy0 = max(0, p[0] - x0 - 3), max(0, p[1] - y0 - 3)
+            ix1, iy1 = min(bw, p[2] - x0 + 3), min(bh, p[3] - y0 + 3)
+            if ix1 > ix0 and iy1 > iy0:
+                ink[iy0:iy1, ix0:ix1] = False
+        if int(ink.sum()) < 60:
+            continue
+        lab, n = ndimage.label(ink)
+        keep = np.zeros_like(ink)
+        for i, sl in enumerate(ndimage.find_objects(lab)):
+            if sl is None:
+                continue
+            yy0, yy1 = sl[0].start, sl[0].stop
+            xx0, xx1 = sl[1].start, sl[1].stop
+            if yy0 <= 0 or xx0 <= 0 or yy1 >= bh or xx1 >= bw:
+                continue                      # reaches the bubble's edge: the ring
+            if (yy1 - yy0) > 0.35 * bh or (xx1 - xx0) > 0.35 * bw:
+                continue                      # the ring, found whole
+            if (yy1 - yy0) < 5 or (xx1 - xx0) < 5:
+                continue                      # hairlines of the ring's spray
+            if int((lab[sl] == i + 1).sum()) < 45:
+                continue                      # a speck, not a stroke
+            keep |= lab == i + 1
+        if int(keep.sum()) < 60:
+            continue
+        # one line at a time: a read of the whole interior comes back empty on
+        # this hand lettering, a tight crop of one line does not
+        for (lx0, ly0, lx1, ly1) in _grid_clusters(keep, 16):
+            if budget <= 0:
+                break
+            lx0, ly0 = max(0, lx0), max(0, ly0)
+            lx1, ly1 = min(bw, lx1), min(bh, ly1)
+            if lx1 - lx0 < 20 or ly1 - ly0 < 14:
+                continue
+            line_keep = keep[ly0:ly1, lx0:lx1]
+            if int(line_keep.sum()) < 60:
+                continue
+            ys, xs = np.where(line_keep)
+            kx0, ky0 = int(xs.min()), int(ys.min())
+            kx1, ky1 = int(xs.max()) + 1, int(ys.max()) + 1
+            box = (x0 + kx0, y0 + ky0, x0 + kx1, y0 + ky1)
+            if any(_boxes_touch(box, p) for p in painted):
+                continue
+            budget -= 1
+            cx0, cy0 = max(0, box[0] - 8), max(0, box[1] - 8)
+            cx1, cy1 = min(W, box[2] + 8), min(H, box[3] + 8)
+            crop = orig.crop((cx0, cy0, cx1, cy1))
+            text, conf = _best_line_read(crop)
+            if not text or not _plausible_english(text):
+                continue
+            # a single token that the reader is not sure of is the outline's
+            # spray read as letters ("aaa"); a real one-word bubble is either
+            # confident or a known interjection
+            if (len(text.split()) <= 1
+                    and conf < 55.0
+                    and re.sub(r"[^a-z]", "", text.lower()) not in _SHORT_LINES
+                    and re.sub(r"[^a-z]", "", text.lower()) not in _INTERJECTIONS):
+                continue
+            todo.append((box, line_keep, (x0 + lx0, y0 + ly0), text))
+    if not todo:
+        return img
+    t0 = time.time()
+    arabic = translator.translate([t[3] for t in todo])
+    stats["translate"] = stats.get("translate", 0.0) + (time.time() - t0)
+    for (box, line_keep, (ox, oy), en), ar in zip(todo, arabic):
+        ar = render.drop_missing(render.sanitize(ar or ""), cfg.font_path)
+        if not ar:
+            log.warning("residual p%d: no arabic for %r", number, en[:40])
+            continue
+        patch = a[box[1]:box[3], box[0]:box[2]]
+        light = patch[patch > 200]
+        colour = (int(light.mean()),) * 3 if light.size else (255, 255, 255)
+        # the letters carry a soft grey JPEG ring that sits outside the stroke
+        # mask: widen over it, but never over anything that was dark and is not
+        # lettering (the bubble's own outline), then fill flat with the paper
+        mask = ndimage.binary_dilation(line_keep, iterations=5)
+        guard = a[oy:oy + line_keep.shape[0], ox:ox + line_keep.shape[1]]
+        mask &= (guard > 120) | line_keep
+        ys, xs = np.where(mask)
+        if not len(ys):
+            continue
+        mx0, my0 = int(xs.min()) + ox, int(ys.min()) + oy
+        mx1, my1 = int(xs.max()) + 1 + ox, int(ys.max()) + 1 + oy
+        img.paste(Image.new("RGB", (mask.shape[1], mask.shape[0]), colour),
+                  (ox, oy), Image.fromarray((mask * 255).astype(np.uint8)))
+        if paint_boxes is not None:
+            paint_boxes.append((mx0, my0, mx1, my1))
+        if painted is not None:
+            painted.append((mx0, my0, mx1, my1))
+        log.info("draw p%d %r -> %r (found in the bubble)", number, en[:60], ar[:90])
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+            rep.translated += 1
+        else:
+            rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
+    return img
+
+
 def _manual_blocks(number: int) -> list:
     out = []
     for (x0, y0, x1, y1), en in _MANUAL.get(number, []):
@@ -1172,13 +1356,10 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                                  paint_boxes, orig=img_orig, bubbles=bubbles)
             blocks = blocks + extra
     if cfg.provider != "none":
-        manual = _manual_blocks(number)
-        if manual:
-            img = _letter_blocks(img, manual, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=None, force=True)
-            blocks = blocks + manual
-        img = _manual_ink_pass(img, img_orig, cfg, translator, rep, number, stats,
-                               paint_boxes, painted)
+        # nothing hand-typed for one chapter: whatever Latin is still inside a
+        # bubble is found on the page and lettered here
+        img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
+                             painted, paint_boxes, bubbles)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
