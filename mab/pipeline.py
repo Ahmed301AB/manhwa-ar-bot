@@ -619,10 +619,13 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
     """Ink that was there before and is gone now, reported by box.
 
     A bubble's English is meant to go. The artist's drawing and lettering are
-    not, so two things count as damage: any dark ink that disappeared outside a
-    painted box, and any ink that belonged to a large solid mass - a fold, a
-    shadow, a sound effect drawn over the art - even inside one, because erasing
-    that leaves a white hole in the drawing.
+    not, so dark ink that disappeared outside a painted box is damage.
+
+    A second idea - flagging ink lost from a large solid mass even inside a
+    painted box - was tried and dropped: thick comic lettering survives the same
+    erosion that a fold does, so it fired on 136 ordinary bubbles and told us
+    nothing. Wipes inside a box are prevented before the paint instead, by
+    refusing any block whose ink is not lettering.
     """
     oa = np.asarray(orig.convert("L")).astype(int)
     ob = out.convert("L")
@@ -638,15 +641,6 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list) -> list:
     for (x0, y0, x1, y1) in boxes:
         allowed[max(0, y0 - 4) : min(H, y1 + 4), max(0, x0 - 4) : min(W, x1 + 4)] = True
     found = [(b[0], b[1], b[2], b[3], b[4], "lost") for b in _clusters(lost & ~allowed)]
-    # thick ink: what survives an erosion is a solid mass, not a letter stroke
-    thick = np.asarray(
-        Image.fromarray(dark.astype(np.uint8) * 255).filter(ImageFilter.MinFilter(9))
-    ) > 128
-    if thick.any():
-        near = np.asarray(
-            Image.fromarray(thick.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(9))
-        ) > 128
-        found += [(b[0], b[1], b[2], b[3], b[4], "art") for b in _clusters(lost & near, minpx=400)]
     return sorted(found, key=lambda r: -r[4])
 
 
