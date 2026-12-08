@@ -1020,6 +1020,88 @@ _MANUAL = {
 }
 
 
+# Bubbles whose white runs into the page: the cover cannot bound them, so the
+# lettering itself is the object. Inside the box, every dark component that is
+# small and does not reach the box edge is lettering; the bubble's own outline
+# is large and is dropped. Only those strokes are whitened, so the outline and
+# everything outside the box cannot be touched by construction.
+_MANUAL_INK = {
+    1: [((140, 7128, 554, 7434), "Bingo~")],
+    3: [((60, 7060, 615, 7415), "I NEED TO GO, TIE HER UP AND PLAY WITH HER!!!")],
+    7: [((59, 2581, 352, 2792), "OH~")],
+    9: [((40, 2200, 660, 2582), "DID YOU REALLY THINK YOU COULD STOP ME WITH JUST THIS?!"),
+        ((45, 5990, 495, 6212), "THEN...!")],
+}
+
+
+def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes=None):
+    from scipy import ndimage
+    from PIL import ImageDraw
+    targets = _MANUAL_INK.get(number, [])
+    if not targets:
+        return img
+    a = np.asarray(orig.convert("L")).astype(np.int16)
+    H, W = a.shape
+    todo = []
+    for (x0, y0, x1, y1), en in targets:
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+        patch = a[y0:y1, x0:x1]
+        bh, bw = patch.shape
+        if bh < 20 or bw < 20:
+            continue
+        ink = patch < 120
+        lab, n = ndimage.label(ink)
+        keep = np.zeros_like(ink)
+        for i, sl in enumerate(ndimage.find_objects(lab)):
+            if sl is None:
+                continue
+            yy0, yy1 = sl[0].start, sl[0].stop
+            xx0, xx1 = sl[1].start, sl[1].stop
+            if yy0 <= 0 or xx0 <= 0 or yy1 >= bh or xx1 >= bw:
+                continue
+            if (yy1 - yy0) > 0.35 * bh or (xx1 - xx0) > 0.35 * bw:
+                continue
+            if (yy1 - yy0) < 5 or (xx1 - xx0) < 5:
+                continue          # hairlines and spray dots, not lettering
+            if int((lab[sl] == i + 1).sum()) < 45:
+                continue          # a speck of the ring's spray
+            keep |= lab == i + 1
+        if int(keep.sum()) < 60:
+            log.warning("manual ink p%d refused: no lettering found in %r", number, en[:40])
+            continue
+        ys, xs = np.where(keep)
+        todo.append(((x0, y0, x1, y1), en, keep, (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)))
+    if not todo:
+        return img
+    t0 = time.time()
+    arabic = translator.translate([en for _, en, _, _ in todo])
+    stats["translate"] = stats.get("translate", 0.0) + (time.time() - t0)
+    for ((x0, y0, x1, y1), en, keep, (bx0, by0, bx1, by1)), ar in zip(todo, arabic):
+        ar = render.fit_for_bubble(render.drop_missing(render.sanitize(ar or ""), cfg.font_path))
+        if not ar:
+            log.warning("manual ink p%d: no arabic for %r", number, en[:40])
+            continue
+        patch = a[y0:y1, x0:x1]
+        light = patch[patch > 200]
+        colour = (int(light.mean()),) * 3 if light.size else (255, 255, 255)
+        mask = ndimage.binary_dilation(keep, iterations=1)
+        ys, xs = np.where(mask)
+        mx0, my0 = int(xs.min()), int(ys.min())
+        mx1, my1 = int(xs.max()) + 1, int(ys.max()) + 1
+        sub = mask[my0:my1, mx0:mx1]
+        img.paste(colour, (x0 + mx0, y0 + my0, x0 + mx1, y0 + my1),
+                  Image.fromarray((sub * 255).astype("uint8")))
+        if paint_boxes is not None:
+            paint_boxes.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
+        box = (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)
+        log.info("draw p%d %r -> %r", number, en[:60], ar[:90])
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+            rep.translated += 1
+        else:
+            rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
+    return img
+
+
 def _manual_blocks(number: int) -> list:
     out = []
     for (x0, y0, x1, y1), en in _MANUAL.get(number, []):
@@ -1076,6 +1158,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, manual, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=None, force=True)
             blocks = blocks + manual
+        img = _manual_ink_pass(img, img_orig, cfg, translator, rep, number, stats, paint_boxes)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
