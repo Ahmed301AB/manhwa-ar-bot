@@ -19,7 +19,7 @@ except Exception:  # pragma: no cover - scipy is a hard requirement
 
 from . import bubble, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
-from .translate import Translator
+from .translate import TranslationUnavailable, Translator
 
 log = logging.getLogger(__name__)
 
@@ -1808,6 +1808,16 @@ def run(
             if progress:
                 progress(i, total)
         rep.pages_used = used
+        # a chapter that still holds English inside a bubble is the exact thing
+        # that was rejected on 8 Dec. Every line gets its solo retries inside the
+        # page loop; whatever is left after the last page fails the chapter with
+        # a count, and no PDF is built.
+        missed = getattr(translator, "untranslated", None) or []
+        if missed:
+            raise TranslationUnavailable(
+                f"{len(missed)} bubble line(s) could not be translated: "
+                + " | ".join(t[:60] for t in missed[:5])
+            )
         if not page_files:
             raise RuntimeError("no usable page images")
         rep.pages_in_pdf = len(page_files)

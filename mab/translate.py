@@ -120,6 +120,9 @@ class Translator:
                 self.cache = json.loads(self.cache_path.read_text("utf-8"))
             except Exception:  # noqa: BLE001
                 self.cache = {}
+        # lines that no engine could translate. The chapter fails on these
+        # rather than shipping them still in English.
+        self.untranslated: list[str] = []
         self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
         self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE + "\n\nWrite plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks)."
@@ -485,6 +488,30 @@ class Translator:
         first = out[0] if isinstance(out, list) else out
         return first if isinstance(first, str) else ""
 
+    def _recover_alone(self, chunk, result) -> None:
+        """Re-ask each line of a dead batch on its own, twice, before giving up.
+
+        A batch the model answered with something unparseable is one bad reply,
+        not a dead engine: asking again for a single line usually parses. Only a
+        line that fails both solo attempts is recorded as untranslated, and the
+        chapter fails on those at the end instead of lettering English.
+        """
+        for i, t in chunk:
+            got = ""
+            for attempt in range(2):
+                got = self.translate_alone(t)
+                if got and _ARABIC.search(got):
+                    break
+                time.sleep(1 + 2 * attempt)
+            if got and _ARABIC.search(got):
+                result[i] = got
+                self.cache[self._key(t)] = got
+                self.fallback_used += 1
+            else:
+                result[i] = ""
+                if t not in self.untranslated:
+                    self.untranslated.append(t)
+
     def translate(self, texts: list[str]) -> list[str]:
         """Translate a list of lines, preserving order. Failures fall back to the English."""
         result = [""] * len(texts)
@@ -526,12 +553,9 @@ class Translator:
                 except Exception as exc1:  # noqa: BLE001
                     log.warning("pollinations failed for %d lines: %s", len(lines), exc1)
                     if self.provider == "gemini":
-                        # every engine is out. Lettering a chapter from the machine
-                        # fallback is what shipped half-English, half-nonsense pages
-                        # on 8 Dec: a failed chapter has to fail, not ship.
-                        raise TranslationUnavailable(
-                            f"no translation engine available for {len(lines)} lines: {exc1}"
-                        ) from exc1
+                        log.warning("asking each of %d lines on its own", len(lines))
+                        self._recover_alone(chunk, result)
+                        continue
             if translated is None:
                 # a plain machine translation beats leaving English in the bubble
                 try:
@@ -540,9 +564,8 @@ class Translator:
                 except Exception as exc2:  # noqa: BLE001
                     log.warning("fallback translation also failed: %s", exc2)
                     if self.provider == "gemini":
-                        raise TranslationUnavailable(
-                            f"no translation engine available for {len(lines)} lines: {exc2}"
-                        ) from exc2
+                        self._recover_alone(chunk, result)
+                        continue
                     for i, t in chunk:
                         result[i] = t
                     continue
