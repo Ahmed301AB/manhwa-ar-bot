@@ -761,16 +761,24 @@ def _boxes_touch(a, b, margin=4) -> bool:
                 or a[3] + margin < b[1] or b[3] + margin < a[1])
 
 
-def _interior_blocks(img, cfg, painted) -> list:
-    """Read the inside of every light bubble on the page as a whole region.
+def _touches_mask(mask, box, margin: int = 2) -> bool:
+    x0, y0, x1, y1 = box
+    H, W = mask.shape
+    return bool(mask[max(0, y0 - margin) : min(H, y1 + margin),
+                     max(0, x0 - margin) : min(W, x1 + margin)].any())
+
+
+def _interior_blocks(img, cfg, painted, cur=None) -> list:
+    """Read the inside of every light bubble on the page, one line at a time.
 
     The survivors this targets are separate lines inside a bubble that no block
-    ever covered: the page pass and the ink-cluster pass both emit boxes that
-    stop at one line, and a line just above or below it is never read. So the
-    regions come from the drawing itself, not from any block: light components
-    that do not reach the page edge, are compact, and sit inside a dark outline.
+    ever covered. So the bubble is found in the drawing itself, not from any
+    block: a light region that does not reach the page edge, is compact, and
+    sits inside a dark outline. Inside that region only the ink nobody has read
+    yet is clustered, and each cluster is read on its own tight crop. A whole
+    region read comes back empty on this hand lettering; a tight crop does not.
 
-    A candidate that overlaps a painted box is dropped before it can be
+    A candidate that touches a painted box is dropped before it can be
     lettered, so nothing already lettered is re-read or re-painted. Everything
     that survives goes through the same guards as any other block.
     """
@@ -778,6 +786,15 @@ def _interior_blocks(img, cfg, painted) -> list:
 
     a = np.asarray(img.convert("L")).astype(np.int16)
     H, W = a.shape
+    # what is already painted, as pixels rather than as a bounding rectangle: a
+    # bubble's paint is its own shape, so a box can hold a line that is still
+    # English while the rest of the bubble is Arabic
+    pmask = np.zeros((H, W), bool)
+    cg = None
+    if cur is not None:
+        cg = np.asarray(cur.convert("L")).astype(np.int16)
+        pmask = (a < 200) & (cg > 240)
+    ink = a < 120
     # the letters inside a bubble are dark, and they cut its interior into
     # cells: closing the gaps first gives one region per bubble instead of one
     # region per letter gap
@@ -810,38 +827,69 @@ def _interior_blocks(img, cfg, painted) -> list:
             continue
         if float((a[ry0:ry1, rx0:rx1][ring] < 130).mean()) < 0.30:
             continue
-        # already lettered: a box that holds this whole region was painted
-        if any(p[0] - 2 <= x0 and x1 <= p[2] + 2 and p[1] - 2 <= y0 and y1 <= p[3] + 2
-               for p in painted):
-            continue
-        cand.append((x0, y0, x1, y1))
-    cand.sort(key=lambda b: (b[1], b[0]))
-    found = []
-    for (x0, y0, x1, y1) in cand[:20]:
-        pad = 8
-        box = (max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad))
-        crop = img.crop(box)
-        z = 4 if max(crop.width, crop.height) < 420 else 2
-        crop = crop.resize((crop.width * z, crop.height * z), Image.LANCZOS)
-        words = ocr.ocr_words(crop, min_conf=30.0, psm=6)
-        if not words:
-            words = ocr.ocr_words(crop, min_conf=30.0, psm=11)
-        if not words:
-            continue
-        for b in ocr.group_words(words):
-            blk = ocr.Block(
-                lines=b.lines,
-                x0=box[0] + b.x0 // z, y0=box[1] + b.y0 // z,
-                x1=box[0] + b.x1 // z, y1=box[1] + b.y1 // z,
-                conf=b.conf, words=b.words,
-            )
-            # airtight: never hand a block to the lettering pass that touches a
-            # painted box, so no painted bubble can be painted a second time
-            if any(_boxes_touch(blk.box, p) for p in painted):
-                log.info("interior candidate overlaps a painted box, dropped: %r",
-                         (blk.text or "")[:40])
+        # already lettered: the ink this region held is gone from the page now
+        if cg is not None:
+            was = int(ink[y0:y1, x0:x1].sum())
+            now = int((cg[y0:y1, x0:x1] < 120).sum())
+            if was > 40 and now < was * 0.25:
                 continue
-            found.append(blk)
+        cand.append((y0, x0, x1, y1, i))
+    cand.sort()
+    covered = np.zeros_like(ink)
+    # only painted boxes are excluded, not every block the page pass emitted: a
+    # block that was refused (a sound effect, a fold) keeps its ink, and the
+    # lines this pass exists to find were refused for exactly that reason
+    for p in painted:
+        covered[max(0, p[1] - 4) : p[3] + 4, max(0, p[0] - 4) : p[2] + 4] = True
+    left = ink & ~covered
+    found = []
+    budget = 24
+    for (y0, x0, x1, y1, i) in cand:
+        if budget <= 0:
+            break
+        m = 6
+        ry0, ry1 = max(0, y0 - m), min(H, y1 + m)
+        rx0, rx1 = max(0, x0 - m), min(W, x1 + m)
+        own = lab[ry0:ry1, rx0:rx1] == i + 1
+        sub = left[ry0:ry1, rx0:rx1] & own
+        if not sub.any():
+            continue
+        for (gx0, gy0, gx1, gy1) in _grid_clusters(sub, 16):
+            if budget <= 0:
+                break
+            cx0, cy0, cx1, cy1 = gx0 + rx0, gy0 + ry0, gx1 + rx0, gy1 + ry0
+            w, h = cx1 - cx0, cy1 - cy0
+            if w < 30 or h < 18 or w > 700 or h > 240:
+                continue
+            if int(left[cy0:cy1, cx0:cx1].sum()) < 60:
+                continue
+            # lettering sits on a light ground; a cluster that is mostly dark is
+            # a brush stroke or a fold, and reading it only burns time
+            if float((a[cy0:cy1, cx0:cx1] > 232).mean()) < 0.55:
+                continue
+            budget -= 1
+            pad = 10
+            box = (max(0, cx0 - pad), max(0, cy0 - pad), min(W, cx1 + pad), min(H, cy1 + pad))
+            crop = img.crop(box)
+            z = 3
+            crop = crop.resize((crop.width * z, crop.height * z), Image.LANCZOS)
+            words = ocr.ocr_words(crop, min_conf=30.0, psm=6)
+            if not words:
+                continue
+            for b in ocr.group_words(words):
+                blk = ocr.Block(
+                    lines=b.lines,
+                    x0=box[0] + b.x0 // z, y0=box[1] + b.y0 // z,
+                    x1=box[0] + b.x1 // z, y1=box[1] + b.y1 // z,
+                    conf=b.conf, words=b.words,
+                )
+                # airtight: never hand a block to the lettering pass that touches
+                # a painted box, so no painted bubble can be painted twice
+                if any(_boxes_touch(blk.box, p) for p in painted) or _touches_mask(pmask, blk.box):
+                    log.info("interior candidate overlaps painted pixels, dropped: %r",
+                             (blk.text or "")[:40])
+                    continue
+                found.append(blk)
     return found
 
 
@@ -876,7 +924,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                                  paint_boxes, orig=img_orig)
             blocks = blocks + extra
     if cfg.provider != "none":
-        inner = _interior_blocks(img_orig, cfg, painted)
+        inner = _interior_blocks(img_orig, cfg, painted, img)
         if inner:
             inner = _drop_nested(_merge_overlaps(inner, img_orig))
             inner = [b for b in inner if not any(_boxes_touch(b.box, p) for p in painted)]
