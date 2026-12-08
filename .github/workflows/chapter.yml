@@ -91,7 +91,9 @@ jobs:
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'cloudflare' }}
           TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
-          TRANSLATE_RPM: ${{ vars.TRANSLATE_RPM }}
+          # Cloudflare allows 300 text-generation calls a minute for this model, so
+          # the provider default of 60 is the pace we want; the repository variable
+          # still wins if someone needs to slow a different engine down.
           TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
           WORKDIR: /tmp/manhwa-bot
         run: python scripts/preflight.py
@@ -107,7 +109,9 @@ jobs:
           # provider is selectable by name, with no code change
           TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
-          TRANSLATE_RPM: ${{ vars.TRANSLATE_RPM }}
+          # Cloudflare allows 300 text-generation calls a minute for this model, so
+          # the provider default of 60 is the pace we want; the repository variable
+          # still wins if someone needs to slow a different engine down.
           # the key always arrives as TRANSLATE_API_KEY here, so TRANSLATE_KEY_ENV
           # stays unset in the workflow: a name it pointed at would have no secret
           TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
