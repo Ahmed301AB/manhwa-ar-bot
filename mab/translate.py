@@ -355,6 +355,28 @@ class Translator:
             })
         return out
 
+    def translate_alone(self, text: str) -> str:
+        """Translate one line with nothing else in the request.
+
+        The normal request shows the model the neighbouring lines, and it
+        sometimes answers with a neighbour's meaning instead of this line's
+        ("Is THAT FUCKER THE BOSS OF THE PEOPLE HERE?" came back as the next
+        bubble's "إذن، مع مجلس الإدارة..."). The cache is bypassed too, since
+        the cached answer for that line is the wrong one.
+        """
+        if not (text or "").strip():
+            return ""
+        payload = self._context_payload([(0, text)], [text])
+        try:
+            out = self._translate_chunk(payload)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("solo translation failed: %s", exc)
+            return ""
+        if not out:
+            return ""
+        first = out[0] if isinstance(out, list) else out
+        return first if isinstance(first, str) else ""
+
     def translate(self, texts: list[str]) -> list[str]:
         """Translate a list of lines, preserving order. Failures fall back to the English."""
         result = [""] * len(texts)

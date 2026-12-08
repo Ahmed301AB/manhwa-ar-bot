@@ -399,6 +399,30 @@ def _reread_short_blocks(img, blocks):
     return out
 
 
+def _ar_key(text: str) -> str:
+    """Arabic letters only, for spotting two lines that came out the same."""
+    keep = [c for c in (text or "") if "\u0621" <= c <= "\u064a" or c == " "]
+    return " ".join("".join(keep).split())
+
+
+def _stray_digit(arabic: str, english: str) -> bool:
+    """True when the Arabic carries a number the English line did not have.
+
+    Garbled lettering comes back read as "aad Ak 2 ase" and the model still
+    answers "عاد 2 آسيا" - Arabic with a bare digit in it, lettered into a
+    bubble. A number the source line did not have is a sign the read was junk.
+    """
+    def digits(s):
+        out = set()
+        for c in s or "":
+            if "0" <= c <= "9":
+                out.add(c)
+            elif "\u0660" <= c <= "\u0669":
+                out.add(chr(ord("0") + ord(c) - 0x0660))
+        return out
+    return bool(digits(arabic) - digits(english))
+
+
 def _overlaps_painted(box, painted, frac=0.4):
     """True when this box mostly covers a line already lettered.
 
@@ -428,6 +452,22 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         texts.append(fixed or b.text)
     _t1 = time.time()
     arabic = translator.translate(texts)
+    # two lines coming back as the same Arabic means one of them answered with
+    # the other's meaning: retranslate those on their own, with no context
+    seen: dict[str, int] = {}
+    for i, ar in enumerate(arabic):
+        k = _ar_key(ar)
+        if not k:
+            continue
+        if k in seen:
+            for j in (seen[k], i):
+                solo = translator.translate_alone(texts[j])
+                if solo and _ar_key(solo) != k:
+                    log.info("line answered with a neighbour's meaning, retranslated alone: %r",
+                             (texts[j] or "")[:40])
+                    arabic[j] = solo
+        else:
+            seen[k] = i
     stats["translate"] = stats.get("translate", 0.0) + (time.time() - _t1)
     # the biggest block wins a bubble: OCR sometimes splits one bubble into a
     # main block plus a sliver, and lettering both would put a smear of tiny text
@@ -441,6 +481,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if not force and any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
             rep.skipped_no_bubble += 1
             log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
+            continue
+        if not force and _stray_digit(ar, blk.text):
+            rep.skipped_sfx += 1
+            log.warning("arabic carries a number the english did not, left as drawn: %r -> %r",
+                        (blk.text or "")[:40], (ar or "")[:40])
             continue
         if not force and _overlaps_painted(blk.box, painted):
             rep.skipped_no_bubble += 1
