@@ -253,7 +253,7 @@ class Translator:
         answered three times. The budget is global, so concurrency still buys
         wall-clock time without spending the minute's allowance at once.
         """
-        rpm = int(os.environ.get("TRANSLATE_RPM", "5") or 5)
+        rpm = int(os.environ.get("TRANSLATE_RPM", "12") or 12)
         if rpm <= 0:
             return
         window = 60.0
@@ -290,7 +290,7 @@ class Translator:
         last = ""
         # a refused model is waited out, not written off: the whole chapter used
         # to lose its engine because one burst answer was read as a spent day
-        budget = float(os.environ.get("TRANSLATE_429_BUDGET", "300") or 300)
+        budget = float(os.environ.get("TRANSLATE_429_BUDGET", "180") or 180)
         deadline = time.time() + budget
         rounds = int(os.environ.get("TRANSLATE_ROUNDS", "24") or 24)
         for _round in range(rounds):
@@ -319,10 +319,12 @@ class Translator:
                         raw = (r.text or "")
                         delay = self._retry_delay(r)
                         daily = self._daily_quota_gone(r)
-                        # a "per day" refusal is not a day here: the same model
-                        # answered again four minutes later, so the allowance is
-                        # a sliding one and the only thing to do is wait it out
-                        cool = min(max(delay, 20), 75)
+                        # a model that says the day's allowance is gone stays gone
+                        # for a long while, and walking back to it on every batch
+                        # burned the whole pace budget on refusals: cool it for a
+                        # quarter of an hour and spend the budget on the models
+                        # that still answer. A burst refusal is a short wait.
+                        cool = max(delay, 900) if daily else min(max(delay, 20), 75)
                         log.warning(
                             "gemini %s 429 (%s, asks for %ss, cooling %ss): %s",
                             model, "day" if daily else "burst", delay, int(cool),
