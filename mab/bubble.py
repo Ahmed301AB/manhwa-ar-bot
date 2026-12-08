@@ -195,8 +195,8 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # A shout bubble can hold three lines of lettering while OCR reads only
         # one, so the window has to reach the rest of the bubble or the leftover
         # English shows under the Arabic.
-        m = max(12, int(0.30 * bw_s))
-        my = max(12, int(0.45 * bh_s))
+        m = max(12, int(0.55 * bw_s))
+        my = max(12, int(0.80 * bh_s))
         clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
         local = np.zeros_like(reach)
         local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
@@ -293,11 +293,26 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         allowed[panel[1] + 3 : max(panel[1] + 4, panel[3] - 2), panel[0] + 3 : max(panel[0] + 4, panel[2] - 2)] = True
     if allowed.any():
         dark = gray < 150
-        gx = max(4, int(0.20 * bw_s))
-        gy = max(4, int(0.40 * bh_s))
+        gx = max(4, int(0.55 * bw_s))
+        gy = max(4, int(0.80 * bh_s))
         near = np.zeros_like(light)
         near[max(0, blk[1] - gy) : min(sh, blk[3] + gy), max(0, blk[0] - gx) : min(sw, blk[2] + gx)] = True
         fill |= _dilate(dark & near & allowed, 2)
+        # A second, fainter pass, scoped to the block's own box. The lettering's
+        # anti-aliased halo is grey, not black, and a tail can sit just outside
+        # the box the OCR hugged; it reads as a ghost of the English next to the
+        # Arabic. This pass only reaches inside the block's own box grown by a few
+        # pixels, and only inside the bubble's own interior (`allowed`), so nothing
+        # outside the box can change, and the dark-structure refusal below still
+        # owns anything reaching past the zone.
+        gx2 = max(3, int(0.08 * bw_s))
+        gy2 = max(3, int(0.12 * bh_s))
+        tight = np.zeros_like(light)
+        tight[
+            max(0, blk[1] - gy2) : min(sh, blk[3] + gy2),
+            max(0, blk[0] - gx2) : min(sw, blk[2] + gx2),
+        ] = True
+        fill |= _dilate((gray < 190) & tight & allowed, 3)
 
     mask = Image.fromarray((fill * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
     # a solid core past the painted area so the blurred edge cannot fall on a
@@ -365,6 +380,17 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             or reach.sum() > 8 * bbox_area
         )
     )
+    interior_full = None
+    frag = np.zeros((ch, cw), bool)
+    # the block's own neighbourhood: lettering that a box read only in part sits
+    # just outside it, and a drawing is rarely this close to the words
+    rx = max(16, int(0.55 * bw))
+    ry = max(16, int(0.80 * bh))
+    near_rect_full = np.zeros((ch, cw), bool)
+    near_rect_full[
+        max(0, y0 - ry - win[1]) : min(ch, y1 + ry - win[1]),
+        max(0, x0 - rx - win[0]) : min(cw, x1 + rx - win[0]),
+    ] = True
     if use_reach and not leaky:
         # Everything inside the light region is fair game (that is the lettering's
         # own hole); a dark island inside a leaked region is not - that is the
@@ -375,6 +401,8 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
                 Image.fromarray((inside * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
             ) > 0
             m[~inside_full] = 0
+            zone |= inside_full & near_rect_full
+            interior_full = inside_full
     m[(grey_full < 150) & ~zone] = 0
     # Inside the zone the rule above does not help: the zone is a rectangle and a
     # bubble outline is a curve, so the outline crosses the zone's left and right
@@ -390,6 +418,37 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             if len(outside_ids):
                 protect = np.isin(labels, outside_ids)
                 m[ndimage.binary_dilation(protect, iterations=2)] = 0
+    if near_rect_full is not None:
+        # A line the OCR box read only in part leaves a fragment of the same
+        # lettering outside everything the paint reached - the stray "N" of a
+        # line whose box covered the words but not the last letter. It stays dark
+        # beside the Arabic and reads as broken lettering, which is worse than an
+        # honest English sound effect. Close to the block, a small dark blob the
+        # paint did not clear, sitting on a light ground, is such a fragment: clear
+        # it. A shape that touches the window edge, is bigger than a letter could
+        # be, or is surrounded by its own strokes, is the artist's and is left as
+        # drawn.
+        region = near_rect_full if interior_full is None else (near_rect_full & interior_full)
+        left = (grey_full < 150) & region & (m < 128)
+        if left.any():
+            light_full = np.asarray(
+                Image.fromarray((light * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
+            ) > 0
+            lab, nlab = ndimage.label(left)
+            cap = max(400, int(0.15 * bbox_area * scale * scale))
+            for i in range(1, nlab + 1):
+                comp = lab == i
+                px = int(comp.sum())
+                if px < 25 or px > cap:
+                    continue
+                ys_i, xs_i = np.where(comp)
+                if ys_i.min() <= 2 or xs_i.min() <= 2 or ys_i.max() >= ch - 3 or xs_i.max() >= cw - 3:
+                    continue
+                ring = ndimage.binary_dilation(comp, iterations=2) & ~comp
+                if ring.any() and float(light_full[ring].mean()) < 0.65:
+                    continue
+                m[comp] = 255
+                frag[comp] = True
     mask = Image.fromarray(m)
     # Paint with the local shading, not a flat rectangle: a light ground or a
     # shaded panel around a bubble was being flattened to pure white, which reads
@@ -403,6 +462,13 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
+    if frag.any():
+        # the shading-preserving paint keeps a trace of whatever was under it, and
+        # under a cleared fragment that trace is the ghost of the old letter. A
+        # flat bubble colour over just those pixels leaves nothing to read.
+        fm = Image.fromarray((frag * 255).astype(np.uint8))
+        fm = fm.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.5))
+        out.paste(Image.new('RGB', (cw, ch), colour), (win[0], win[1]), fm)
 
     # The Arabic goes where the English was, with a little room around it, and it
     # is clamped to what we actually painted. Laying it out across the whole
