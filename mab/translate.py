@@ -208,6 +208,40 @@ class Translator:
         "only, no quotes, no explanation."
     )
 
+    def _read_models(self) -> list:
+        """Ask the API which models this key can actually call.
+
+        Hard-coding model names meant three 404s and then a rate limit on the
+        one model that answers, so the leftover-line reader did nothing at all
+        in every build. The list endpoint says what exists for this key; flash
+        models go first because they take images and are the cheapest that do.
+        """
+        cached = getattr(self, "_read_model_list", None)
+        if cached is not None:
+            return cached
+        out: list = []
+        try:
+            r = self.session.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                params={"pageSize": 200},
+                timeout=30,
+            )
+            if r.status_code == 200:
+                for m in r.json().get("models", []):
+                    name = (m.get("name") or "").split("/")[-1]
+                    methods = m.get("supportedGenerationMethods") or []
+                    if name and "generateContent" in methods:
+                        out.append(name)
+                log.info("gemini model list: %s", ", ".join(out[:12]))
+            else:
+                log.warning("gemini model list: HTTP %s %s", r.status_code, r.text[:200])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("gemini model list failed: %s", exc)
+        out.sort(key=lambda n: (0 if "flash" in n else 1, len(n)))
+        self._read_model_list = out
+        return out
+
     def read_crop(self, image) -> str:
         """Read the lettering in a crop with the model, for lines OCR loses.
 
@@ -237,38 +271,42 @@ class Translator:
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": 200},
         }
         preferred = getattr(self, "_gemini_ok", None)
-        models: list[str] = []
-        for name in ((preferred,) if preferred else ()) + (self.cfg.gemini_model,) + self.GEMINI_FALLBACKS:
+        models: list = []
+        for name in self._read_models() + [preferred, self.cfg.gemini_model] + list(self.GEMINI_FALLBACKS):
             if name and name not in models:
                 models.append(name)
         for model in models:
-            try:
-                r = self.session.post(
-                    "https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{model}:generateContent",
-                    headers={"x-goog-api-key": self.cfg.gemini_api_key},
-                    json=body,
-                    timeout=60,
-                )
-            except Exception as exc:                     # network: try the next model
-                log.warning("gemini read %s: %s", model, exc)
-                continue
-            if r.status_code != 200:
-                # a silent 404 here means the model read never happens and a
-                # line OCR lost stays in English, so say what google answered
-                log.warning("gemini read %s: HTTP %s %s", model, r.status_code, r.text[:160])
-            if r.status_code == 200:
+            for attempt in range(2):
                 try:
-                    raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                except (KeyError, IndexError):
+                    r = self.session.post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/"
+                        f"{model}:generateContent",
+                        headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                        json=body,
+                        timeout=60,
+                    )
+                except Exception as exc:  # network: try the next model
+                    log.warning("gemini read %s: %s", model, exc)
+                    break
+                if r.status_code == 200:
+                    try:
+                        raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    except (KeyError, IndexError):
+                        break
+                    text = " ".join((raw or "").strip().split())
+                    text = text.strip(" \"'\u201c\u201d")
+                    self._gemini_ok = model
+                    return text
+                # say what google answered: a silent 404 here means the model
+                # read never happens and a line OCR lost stays in English
+                log.warning("gemini read %s: HTTP %s %s", model, r.status_code, r.text[:200])
+                if r.status_code == 429 and attempt == 0:
+                    # quota, not naming: wait out the per-minute window once
+                    time.sleep(4)
                     continue
-                text = " ".join((raw or "").strip().split())
-                text = text.strip(" \"'\u201c\u201d")
-                self._gemini_ok = model
-                return text
-            if r.status_code in (401, 403):
-                return ""
-            log.warning("gemini read %s: HTTP %s", model, r.status_code)
+                if r.status_code in (401, 403):
+                    return ""
+                break
         return ""
 
     def _openai_like(self, texts: list[str], base: str, key: str, model: str) -> list[str]:

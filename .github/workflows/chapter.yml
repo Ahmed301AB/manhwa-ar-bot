@@ -58,12 +58,18 @@ jobs:
       - name: Install python dependencies
         run: pip install -r requirements.txt
 
+      - name: Ask the API which models this key has
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/list_models.py
+
       - name: Translate the chapter
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'gemini' }}
-          GEMINI_MODEL: gemini-2.5-flash
+          # the model this key can actually call; the 2.5 names answer 404 for it
+          GEMINI_MODEL: gemini-flash-latest
           MAX_PAGES: "60"
           MIN_OCR_CONF: "40"
           PAGE_TARGET_RATIO: "1.45"
