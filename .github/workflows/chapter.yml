@@ -68,8 +68,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'gemini' }}
-          # the model this key can actually call; the 2.5 names answer 404 for it
-          GEMINI_MODEL: gemini-flash-latest
+          # the last-resort model in the chain: flash-lite is the one this key can
+          # actually call; gemini-flash-latest is capped at 20 requests a day
+          GEMINI_MODEL: gemini-flash-lite-latest
           MAX_PAGES: "60"
           MIN_OCR_CONF: "40"
           PAGE_TARGET_RATIO: "1.45"

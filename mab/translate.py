@@ -18,6 +18,10 @@ _LATIN_WORD = re.compile(r"[A-Za-z]{3,}")
 
 log = logging.getLogger(__name__)
 
+
+class TranslationUnavailable(RuntimeError):
+    """No engine could translate: the chapter must fail instead of shipping."""
+
 PROMPT_MSA = """You translate English comic and manhwa dialogue into clear Modern Standard Arabic (العربية الفصحى).
 
 Rules:
@@ -503,6 +507,13 @@ class Translator:
                     log.info("pollinations covered %d lines", len(lines))
                 except Exception as exc1:  # noqa: BLE001
                     log.warning("pollinations failed for %d lines: %s", len(lines), exc1)
+                    if self.provider == "gemini":
+                        # every engine is out. Lettering a chapter from the machine
+                        # fallback is what shipped half-English, half-nonsense pages
+                        # on 8 Dec: a failed chapter has to fail, not ship.
+                        raise TranslationUnavailable(
+                            f"no translation engine available for {len(lines)} lines: {exc1}"
+                        ) from exc1
             if translated is None:
                 # a plain machine translation beats leaving English in the bubble
                 try:
@@ -510,6 +521,10 @@ class Translator:
                     self.fallback_used += len(lines)
                 except Exception as exc2:  # noqa: BLE001
                     log.warning("fallback translation also failed: %s", exc2)
+                    if self.provider == "gemini":
+                        raise TranslationUnavailable(
+                            f"no translation engine available for {len(lines)} lines: {exc2}"
+                        ) from exc2
                     for i, t in chunk:
                         result[i] = t
                     continue
