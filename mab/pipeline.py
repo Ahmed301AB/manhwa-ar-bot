@@ -423,6 +423,31 @@ def _stray_digit(arabic: str, english: str) -> bool:
     return bool(digits(arabic) - digits(english))
 
 
+def _clip_to_bubble(box, regions, frac=0.06):
+    """Keep the lettering inside the bubble that holds it.
+
+    An OCR box can be wider or taller than a bubble's inner area, and Arabic
+    centred in it runs over the bubble's own ring and into the gutter: on page
+    5 of chapter 20 "بخير؟" crossed the outline of the bubble next to it and a
+    piece of the word sat on the panel gap. Clipping the draw box to the
+    bubble's inner rectangle keeps the words inside the outline.
+    """
+    if not regions:
+        return box
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    for (bx0, by0, bx1, by1) in regions:
+        if bx0 <= cx <= bx1 and by0 <= cy <= by1:
+            mx = max(4, int((bx1 - bx0) * frac))
+            my = max(3, int((by1 - by0) * frac))
+            nx0, ny0 = max(x0, bx0 + mx), max(y0, by0 + my)
+            nx1, ny1 = min(x1, bx1 - mx), min(y1, by1 - my)
+            if nx1 - nx0 >= 20 and ny1 - ny0 >= 12:
+                return (nx0, ny0, nx1, ny1)
+            return box
+    return box
+
+
 def _overlaps_painted(box, painted, frac=0.4):
     """True when this box mostly covers a line already lettered.
 
@@ -570,6 +595,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # paint can never land on a translation already written
     for blk, ar, box, colour in jobs:
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
+        box = _clip_to_bubble(box, bubbles)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour):
             rep.translated += 1
         else:
@@ -1463,6 +1489,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         if painted is not None:
             painted.append((mx0, my0, mx1, my1))
         log.info("draw p%d %r -> %r (found in the bubble)", number, en[:60], ar[:90])
+        box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour):
             rep.translated += 1
         else:
