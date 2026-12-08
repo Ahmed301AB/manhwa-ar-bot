@@ -1,6 +1,11 @@
 name: probe
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: One model id to probe twice, instead of the whole list
+        required: false
+        default: ""
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -8,6 +13,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Probe quota
+        if: ${{ inputs.model == '' }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python scripts/probe_quota.py
+
+      # two calls in the same minute: the first says whether the key reaches the
+      # model, the second says whether the minute allows more than one
+      - name: Probe one model twice
+        if: ${{ inputs.model != '' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL: ${{ inputs.model }}
+        run: python scripts/probe_model.py
