@@ -1094,13 +1094,24 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
         patch = a[y0:y1, x0:x1]
         light = patch[patch > 200]
         colour = (int(light.mean()),) * 3 if light.size else (255, 255, 255)
-        mask = ndimage.binary_dilation(keep, iterations=1)
+        mask = ndimage.binary_dilation(keep, iterations=3)
         ys, xs = np.where(mask)
         mx0, my0 = int(xs.min()), int(ys.min())
         mx1, my1 = int(xs.max()) + 1, int(ys.max()) + 1
-        sub = mask[my0:my1, mx0:mx1]
-        img.paste(colour, (x0 + mx0, y0 + my0, x0 + mx1, y0 + my1),
-                  Image.fromarray((sub * 255).astype("uint8")))
+        # a flat white rectangle reads as a patch on a bubble that is not flat:
+        # fill each stroke pixel from the nearest clean pixel and soften, so the
+        # erasure follows the bubble's own gradient and takes its halo with it
+        ry0, ry1 = max(0, my0 - 6), min(y1 - y0, my1 + 6)
+        rx0, rx1 = max(0, mx0 - 6), min(x1 - x0, mx1 + 6)
+        reg = np.asarray(img.crop((x0 + rx0, y0 + ry0, x0 + rx1, y0 + ry1))).astype(np.float32)
+        sub = mask[ry0:ry1, rx0:rx1]
+        if reg.shape[0] and reg.shape[1] and sub.any() and (~sub).any():
+            idx = ndimage.distance_transform_edt(sub, return_distances=False, return_indices=True)
+            filled = reg[tuple(idx)]
+            sm = np.stack([ndimage.gaussian_filter(filled[:, :, c], 1.2)
+                           for c in range(reg.shape[2])], axis=2)
+            reg[sub] = sm[sub]
+            img.paste(Image.fromarray(reg.clip(0, 255).astype(np.uint8)), (x0 + rx0, y0 + ry0))
         if paint_boxes is not None:
             paint_boxes.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
         if painted is not None:
