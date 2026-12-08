@@ -1201,7 +1201,16 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
     H, W = a.shape
     todo = []
     budget = 30
-    for (x0, y0, x1, y1) in regions:
+    seen_lines = []
+    kept_regions = []
+    for r in regions:
+        # skip a region that sits inside one already taken: the light component
+        # of a bubble and the hole of its outline are the same bubble
+        inside = any(r[0] >= k[0] - 2 and r[1] >= k[1] - 2 and r[2] <= k[2] + 2 and r[3] <= k[3] + 2
+                     for k in kept_regions)
+        if not inside:
+            kept_regions.append(r)
+    for (x0, y0, x1, y1) in kept_regions:
         if budget <= 0:
             break
         x0, y0 = max(0, x0), max(0, y0)
@@ -1255,11 +1264,39 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
             box = (x0 + kx0, y0 + ky0, x0 + kx1, y0 + ky1)
             if any(_boxes_touch(box, p) for p in painted):
                 continue
+            if any(_boxes_touch(box, q, margin=2) for q in seen_lines):
+                continue
+            seen_lines.append(box)
             budget -= 1
             cx0, cy0 = max(0, box[0] - 8), max(0, box[1] - 8)
             cx1, cy1 = min(W, box[2] + 8), min(H, box[3] + 8)
             crop = orig.crop((cx0, cy0, cx1, cy1))
             text, conf = _best_line_read(crop)
+            if not _plausible_english(text):
+                # a tight crop of tall thin lettering ("THEN...!") reads as one
+                # stray letter; the same line with its bubble's white around it
+                # reads whole, so widen before giving up
+                wide = orig.crop((max(0, box[0] - 24), max(0, box[1] - 24),
+                                  min(W, box[2] + 24), min(H, box[3] + 24)))
+                t2, c2 = _best_line_read(wide)
+                if _plausible_english(t2) and len(t2) > len(text or ""):
+                    text, conf = t2, c2
+            if not _plausible_english(text):
+                # last reader: the model looks at the crop. Tesseract loses a
+                # handful of lines per chapter at every zoom, and a line left in
+                # English inside a bubble is the one thing that must not ship.
+                reader = getattr(translator, "read_crop", None)
+                if reader is not None:
+                    wide2 = orig.crop((max(0, box[0] - 40), max(0, box[1] - 40),
+                                       min(W, box[2] + 40), min(H, box[3] + 40)))
+                    try:
+                        t3 = reader(wide2) or ""
+                    except Exception as exc:
+                        log.warning("p%d: model read failed: %s", number, exc)
+                        t3 = ""
+                    if _plausible_english(t3):
+                        text, conf = t3, 80.0
+                        log.info("p%d: model read %r for a line OCR lost", number, t3[:60])
             if not text or not _plausible_english(text):
                 continue
             # a single token that the reader is not sure of is the outline's

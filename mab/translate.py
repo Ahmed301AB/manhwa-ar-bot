@@ -200,6 +200,73 @@ class Translator:
         self._gemini_down = True
         raise RuntimeError(f"Gemini kept failing: {last}")
 
+    READ_PROMPT = (
+        "This is a crop from a manhwa page. Transcribe the English lettering "
+        "that is visible in it, on one line, keeping the punctuation and the "
+        "capital letters exactly as drawn. If the crop holds no English "
+        "lettering, answer with nothing at all. Answer with the transcription "
+        "only, no quotes, no explanation."
+    )
+
+    def read_crop(self, image) -> str:
+        """Read the lettering in a crop with the model, for lines OCR loses.
+
+        Tesseract reads this hand lettering unevenly: the same "THEN...!" comes
+        back as "y" from a tight crop and as nothing from a loose one, and a
+        chapter keeps a handful of lines it cannot read at any zoom. The
+        translation model is multimodal, so the key that translates the chapter
+        can also read the line, and a wrong read is worse than a slow one: a
+        line left in English is the one thing the reader must never see.
+        """
+        if self.provider != "gemini" or not self.cfg.gemini_api_key:
+            return ""
+        try:
+            import base64
+            import io
+
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, format="JPEG", quality=92)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            return ""
+        body = {
+            "contents": [{"role": "user", "parts": [
+                {"text": self.READ_PROMPT},
+                {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+            ]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 200},
+        }
+        preferred = getattr(self, "_gemini_ok", None)
+        models: list[str] = []
+        for name in ((preferred,) if preferred else ()) + (self.cfg.gemini_model,) + self.GEMINI_FALLBACKS:
+            if name and name not in models:
+                models.append(name)
+        for model in models:
+            try:
+                r = self.session.post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent",
+                    headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                    json=body,
+                    timeout=60,
+                )
+            except Exception as exc:                     # network: try the next model
+                log.warning("gemini read %s: %s", model, exc)
+                continue
+            if r.status_code == 200:
+                try:
+                    raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError):
+                    continue
+                text = " ".join((raw or "").strip().split())
+                text = text.strip(" \"'\u201c\u201d")
+                self._gemini_ok = model
+                return text
+            if r.status_code in (401, 403):
+                return ""
+            log.warning("gemini read %s: HTTP %s", model, r.status_code)
+        return ""
+
     def _openai_like(self, texts: list[str], base: str, key: str, model: str) -> list[str]:
         r = self.session.post(
             base.rstrip("/") + "/chat/completions",
