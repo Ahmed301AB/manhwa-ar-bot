@@ -395,6 +395,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
+            if not _plausible_english(blk.text):
+                rep.skipped_sfx += 1
+                log.info("no english word in it, left as drawn: %r", (blk.text or "")[:40])
+                continue
             if orig is not None and not _is_lettering(orig, blk.box):
                 # folds, shading or a sound effect: OCR read shapes, not words.
                 # Painting here put a white hole in the drawing with nonsense
@@ -523,6 +527,24 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
     blocks = _drop_nested(_merge_overlaps(blocks, img_orig))
     log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, orig=img_orig)
+
+
+def _plausible_english(text: str) -> bool:
+    """True when the OCR text contains at least one real-looking English word.
+
+    Comic OCR answers on shading and on broken lettering with things like
+    "Ss So" or "Wi Wy 4". Translating those puts Arabic on the page that means
+    nothing at all, so a block with no word-shaped token is left as drawn. Short
+    single words and interjections are covered by the fixed tables above.
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    for tok in re.findall(r"[A-Za-z]+", t):
+        if len(tok) >= 3 and re.search(r"[aeiouyAEIOUY]", tok) and re.search(r"[bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ]", tok):
+            return True
+    key = re.sub(r"[^a-z]", "", t.lower())
+    return key in _SHORT_LINES or key in _INTERJECTIONS
 
 
 def _is_lettering(orig: Image.Image, box) -> bool:
