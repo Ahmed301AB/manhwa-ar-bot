@@ -262,6 +262,19 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     core = max(2, int(0.006 * max(cw, ch)))
     mask = mask.filter(ImageFilter.MaxFilter(core * 2 + 1))
     mask = mask.filter(ImageFilter.GaussianBlur(1.0))  # soft edge so it blends with the art
+    # never paint the outer two pixels of the page: a bubble that runs to the
+    # edge of the strip would take the page border with it
+    m = np.asarray(mask).copy()
+    for edge in (0, 1):
+        if win[1] + int(edge * scale) <= 1:
+            m[edge, :] = 0
+        if win[1] + int((ch - 1 - edge) * scale) >= H - 2:
+            m[ch - 1 - edge, :] = 0
+        if win[0] + int(edge * scale) <= 1:
+            m[:, edge] = 0
+        if win[0] + int((cw - 1 - edge) * scale) >= W - 2:
+            m[:, cw - 1 - edge] = 0
+    mask = Image.fromarray(m)
     solid = Image.new("RGB", (cw, ch), colour)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
