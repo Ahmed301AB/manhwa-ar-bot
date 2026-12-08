@@ -423,6 +423,30 @@ def _stray_digit(arabic: str, english: str) -> bool:
     return bool(digits(arabic) - digits(english))
 
 
+def _mostly_in_bubble(box, regions) -> bool:
+    """True when a line sits in a bubble rather than on the drawing.
+
+    _inside_bubble asks for the whole box to be inside the bubble, which a line
+    of lettering that touches the ring fails; this asks for the centre to be
+    inside and most of the box too. What it keeps out is a caption or a sound
+    effect read off the artwork, which is drawn over when it is lettered: pages
+    8 and 12 of chapter 19 came out with Arabic on a face and on a sign.
+    """
+    if not regions:
+        return False
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    area = max(1, (x1 - x0) * (y1 - y0))
+    for (bx0, by0, bx1, by1) in regions:
+        if not (bx0 <= cx <= bx1 and by0 <= cy <= by1):
+            continue
+        ox = min(x1, bx1) - max(x0, bx0)
+        oy = min(y1, by1) - max(y0, by0)
+        if ox > 0 and oy > 0 and (ox * oy) / area >= 0.55:
+            return True
+    return False
+
+
 def _stray_ink_pass(img, orig, regions, painted, number, rep):
     """Erase the letters a line's paint missed.
 
@@ -616,6 +640,14 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # bubble; only a phrase is trusted to the bubble path
             in_bubble = (bool(bubbles) and orig is not None
                          and _inside_bubble(orig, blk.box, bubbles))
+            if not force and bubbles and not _mostly_in_bubble(blk.box, bubbles):
+                # the user's bar: what is inside a bubble must be Arabic, and
+                # what is outside one is left exactly as the artist drew it.
+                # Lettering a caption on the art put Arabic on a face and on a
+                # sign in chapter 19.
+                rep.skipped_no_bubble += 1
+                log.info("outside every bubble, left as drawn: %r", (blk.text or "")[:40])
+                continue
             if not force and _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
                 # a word on light ground inside a closed bubble outline is
                 # dialogue by construction; anything outside one is judged by
