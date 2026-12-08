@@ -320,6 +320,37 @@ def _prefer_close_reads(page_blocks: list, close_blocks: list) -> list:
     return out
 
 
+def _reread_short_blocks(img, blocks):
+    """Re-read a block whose text is far too short for its box.
+
+    OCR drops small or stylised lettering on a big narration panel or a wide
+    shout bubble, and the model then fills the gap with invented Arabic. Reading
+    that box again at four times its size recovers the line; when it does not,
+    the block keeps the short read and the caller leaves it alone.
+    """
+    out = []
+    for b in blocks:
+        letters = len("".join(ch for ch in (b.text or "") if ch.isalpha()))
+        area = (b.x1 - b.x0) * (b.y1 - b.y0)
+        if letters <= 10 and area >= 40000:
+            pad = 6
+            crop = img.crop((max(0, b.x0 - pad), max(0, b.y0 - pad),
+                             min(img.width, b.x1 + pad), min(img.height, b.y1 + pad)))
+            crop = crop.resize((crop.width * 4, crop.height * 4), Image.LANCZOS)
+            words = ocr.ocr_words(crop, min_conf=40)
+            blocks2 = ocr.group_words(words)
+            if blocks2:
+                best = max(blocks2, key=lambda x: len(x.text or ""))
+                if len("".join(ch for ch in (best.text or "") if ch.isalpha())) >= 2 * letters:
+                    log.info("re-read a short block at 4x: %r -> %r",
+                             (b.text or "")[:30], (best.text or "")[:50])
+                    out.append(ocr.Block(lines=[best.text], x0=b.x0, y0=b.y0,
+                                         x1=b.x1, y1=b.y1, conf=b.conf, words=b.words))
+                    continue
+        out.append(b)
+    return out
+
+
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats):
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
@@ -482,7 +513,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     blocks, skipped = _drop_credit_strips(img, blocks)
     if skipped:
         rep.skipped_credit += skipped
-    blocks = _drop_nested(_merge_overlaps(blocks, img))
+    blocks = _reread_short_blocks(img, _drop_nested(_merge_overlaps(blocks, img)))
     rep.blocks += len(blocks)
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     painted: list[tuple[int, int, int, int]] = []

@@ -158,7 +158,7 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # a shout bubble holds three lines while OCR reads one, so its light
         # region can be many times the text box; the paint is still bounded by
         # the clip below, so a generous ceiling only helps reach the rest.
-        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 20.0 * bbox_area:
+        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 6.0 * bbox_area:
             use_reach = True
 
     if use_reach:
