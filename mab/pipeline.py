@@ -399,6 +399,24 @@ def _reread_short_blocks(img, blocks):
     return out
 
 
+def _overlaps_painted(box, painted, frac=0.4):
+    """True when this box mostly covers a line already lettered.
+
+    Two passes can both find the same bubble, and the second one draws its
+    Arabic on top of the first: two lines of Arabic stacked in one bubble
+    ("كل ما علينا الآن هو التخلص من هذا" over "بسبب العقد"). The centre test
+    misses that when the boxes sit a little apart, so area overlap decides.
+    """
+    x0, y0, x1, y1 = box
+    area = max(1, (x1 - x0) * (y1 - y0))
+    for p in painted:
+        ox = min(x1, p[2]) - max(x0, p[0])
+        oy = min(y1, p[3]) - max(y0, p[1])
+        if ox > 0 and oy > 0 and (ox * oy) / area >= frac:
+            return True
+    return False
+
+
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                    paint_boxes=None, orig=None, bubbles=None, force=False):
     """Translate and letter these blocks on `img`. Returns the new image."""
@@ -423,6 +441,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if not force and any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
             rep.skipped_no_bubble += 1
             log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
+            continue
+        if not force and _overlaps_painted(blk.box, painted):
+            rep.skipped_no_bubble += 1
+            log.info("overlaps a line already lettered, left as drawn: %r", (blk.text or "")[:40])
             continue
         if cfg.provider != "none":
             # decide before touching the art: a block we will not letter must be
