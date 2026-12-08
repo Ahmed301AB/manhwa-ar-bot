@@ -66,6 +66,11 @@ def sanitize(text: str) -> str:
     # floating over the line
     cleaned = re.sub(r"[\u06D6-\u06ED\u0670]", "", cleaned)
     _DIAC = "\u064B-\u065F"
+    # the page is read in dialogue, not recited: full vowel marks crowd the line,
+    # collide with the bubble's outline and make it harder to read, and the
+    # model puts them on every word. Plain MSA spelling is what a manhwa
+    # translation carries, so every vowel mark goes.
+    cleaned = re.sub(r"[" + _DIAC + r"]", "", cleaned)
     cleaned = re.sub(r"(?<=\s)[" + _DIAC + r"]+", "", cleaned)
     cleaned = re.sub(r"[" + _DIAC + r"]+(?=\s|$)", "", cleaned)
     # a digit glued to an Arabic word is OCR noise ("PAIN2"), not a number

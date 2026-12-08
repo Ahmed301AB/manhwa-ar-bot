@@ -118,7 +118,7 @@ class Translator:
                 self.cache = {}
         self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
-        self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE
+        self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE + "\n\nWrite plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks)."
         self.fallback_used = 0
         self.session = requests.Session()
         if cfg.proxy:
