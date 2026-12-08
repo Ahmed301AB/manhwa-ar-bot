@@ -24,21 +24,28 @@ from .pipeline import Report, run
 log = logging.getLogger("mab.bot")
 API = "https://api.telegram.org/bot{token}/{method}"
 
-HELP = """أهلاً 👋
-ابعتلي لينك شابتر أو رقم الشابتر وأنا أرجّعلك الفصل بالعربي في PDF.
+START = "ابعتلي رقم الشابتر أو اللينك وأنا أرجّعلك الفصل بالعربي في PDF."
 
-أمثلة:
-• لينك: https://www.mgeko.cc/reader/en/rust-chapter-21-eng-li/
-• رقم: 21 (بيعتمد على السيريس اللي في الإعدادات)
-• لو الموقع رافض يفتح: ابعتلي صور صفحات الفصل نفسها، وأنا أشتغل عليها.
+HELP = """• رقم الشابتر لوحده كفاه، مثلاً: 21
+• لو الموقع رافض يفتح، ابعتلي صور صفحات الفصل وأنا أشتغل عليها."""
 
-أوامر:
-/series  تشوف أو تغيّر السيريس بتاع الأرقام
-/series reset  ترجع للسيريس الافتراضي
-/help  الرسالة دي
-/images  صور الصفحات المترجمة لآخر شابتر
-/status  حالة الشغل
-"""
+KEYBOARD = {
+    "keyboard": [
+        [{"text": "شابتر جديد"}],
+        [{"text": "حالة الشغل"}, {"text": "السيريس"}],
+        [{"text": "صور آخر شابتر"}, {"text": "مساعدة"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
+BUTTON_ALIASES = {
+    "حالة الشغل": "/status",
+    "السيريس": "/series",
+    "صور آخر شابتر": "/images",
+    "مساعدة": "/help",
+}
+NEW_CHAPTER_PROMPT = "ابعتلي رقم الشابتر أو اللينك وأنا أبدأ."
 
 
 COMMANDS = [
@@ -192,7 +199,7 @@ class Bot:
     def send(self, chat_id: int, text: str):
         try:
             self.call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
-                      disable_web_page_preview=True)
+                      disable_web_page_preview=True, reply_markup=KEYBOARD)
         except Exception as exc:  # noqa: BLE001
             log.warning("send failed: %s", exc)
 
@@ -412,7 +419,14 @@ class Bot:
             return
         text = (msg.get("text") or msg.get("caption") or "").strip()
 
-        if text.startswith("/start") or text.startswith("/help"):
+        if text == "شابتر جديد":
+            self.send(chat_id, NEW_CHAPTER_PROMPT)
+            return
+        text = BUTTON_ALIASES.get(text, text)
+        if text.startswith("/start"):
+            self.send(chat_id, START)
+            return
+        if text.startswith("/help"):
             self.send(chat_id, HELP)
             return
         if text.startswith("/series"):
