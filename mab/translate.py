@@ -609,15 +609,32 @@ class Translator:
         first = out[0] if isinstance(out, list) else out
         return first if isinstance(first, str) else ""
 
-    def _recover_alone(self, chunk, result) -> None:
-        """Re-ask each line of a dead batch on its own, twice, before giving up.
+    def _recover_alone(self, chunk, result, texts=None) -> None:
+        """Re-ask a dead batch whole once, then line by line, before giving up.
 
         A batch the model answered with something unparseable is one bad reply,
-        not a dead engine: asking again for a single line usually parses. Only a
-        line that fails both solo attempts is recorded as untranslated, and the
-        chapter fails on those at the end instead of lettering English.
+        not a dead engine. Asking the same batch again costs one call and covers
+        every line in it; asking each line on its own costs one call per line,
+        and a chapter that does that a few times per page spends a whole day's
+        free allowance on retries. So the batch is re-asked once first, and only
+        the lines still missing after that are asked alone.
         """
-        for i, t in chunk:
+        texts = texts if texts is not None else [t for _, t in chunk]
+        pending = [(i, t) for i, t in chunk]
+        if len(pending) > 1:
+            try:
+                got = self._translate_chunk(self._context_payload(pending, texts))
+            except Exception as exc:  # noqa: BLE001
+                got = None
+                log.warning("batch retry failed: %s", exc)
+            if got and len(got) == len(pending):
+                for (i, t), g in zip(pending, got):
+                    if isinstance(g, str) and _ARABIC.search(g):
+                        result[i] = g
+                        self.cache[self._key(t)] = g
+                        self.fallback_used += 1
+                pending = [(i, t) for (i, t) in pending if not result[i]]
+        for i, t in pending:
             got = ""
             for attempt in range(2):
                 got = self.translate_alone(t)
@@ -677,7 +694,7 @@ class Translator:
                     log.warning("pollinations failed for %d lines: %s", len(lines), exc1)
                     if self.provider == "gemini":
                         log.warning("asking each of %d lines on its own", len(lines))
-                        self._recover_alone(chunk, result)
+                        self._recover_alone(chunk, result, texts)
                         continue
             if translated is None:
                 # a plain machine translation beats leaving English in the bubble
@@ -687,7 +704,7 @@ class Translator:
                 except Exception as exc2:  # noqa: BLE001
                     log.warning("fallback translation also failed: %s", exc2)
                     if self.provider == "gemini":
-                        self._recover_alone(chunk, result)
+                        self._recover_alone(chunk, result, texts)
                         continue
                     for i, t in chunk:
                         result[i] = t

@@ -54,6 +54,18 @@ jobs:
           python-version: "3.11"
           cache: pip
 
+      # a re-run of the same chapter used to cost another whole day of the free
+      # model allowance, because every line was asked again. The cache is keyed
+      # by the line itself, so a restored one answers the lines that were already
+      # translated and spends the allowance only on the new ones.
+      - name: Restore the translation cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/manhwa-bot/cache
+          key: tcache-${{ inputs.source || github.event.client_payload.source }}-${{ github.run_id }}
+          restore-keys: |
+            tcache-${{ inputs.source || github.event.client_payload.source }}-
+
       - name: Install tesseract
         run: |
           sudo apt-get update -qq
