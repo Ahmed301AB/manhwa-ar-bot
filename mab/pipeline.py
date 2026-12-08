@@ -1784,25 +1784,33 @@ def run(
                          "skipped_sfx", "skipped_no_bubble"):
                 setattr(dst, name, getattr(dst, name) + getattr(src, name))
 
-        def _write_page(num: int, pieces) -> None:
-            for k, piece in enumerate(pieces):
-                path = scratch / f"p{num:03d}_{k:02d}.jpg"
-                _ts = time.time()
-                piece.convert("RGB").save(path, "JPEG", quality=88, optimize=False)
-                timings["save"] += time.time() - _ts
-                piece.close()
-                page_files.append(path)
+        def _write_page(num: int, pieces, src_img) -> None:
+            # the unsliced case hands back the page image itself as its only
+            # piece, so the original is closed here, after it is on disk, and
+            # never inside the worker that made it
+            try:
+                for k, piece in enumerate(pieces):
+                    path = scratch / f"p{num:03d}_{k:02d}.jpg"
+                    _ts = time.time()
+                    piece.convert("RGB").save(path, "JPEG", quality=88, optimize=False)
+                    timings["save"] += time.time() - _ts
+                    if piece is not src_img:
+                        piece.close()
+                    page_files.append(path)
+            finally:
+                if src_img is not None:
+                    src_img.close()
 
         def _drain(all_pages: bool = False) -> None:
             while queue and (all_pages or len(queue) >= window):
                 i, num, fut, lrep, ltim = queue.pop(0)
                 try:
-                    pieces = fut.result()
+                    src_img, pieces = fut.result()
                 except Exception as exc:  # noqa: BLE001
                     log.exception("page %d failed", i)
                     rep.notes.append(f"page {i}: {str(exc)[:120]}")
-                    pieces = []
-                _write_page(num, pieces)
+                    src_img, pieces = None, []
+                _write_page(num, pieces, src_img)
                 for name in ("ocr", "translate", "draw", "slice"):
                     timings[name] += ltim.get(name, 0.0)
                 _merge(rep, lrep)
@@ -1815,10 +1823,14 @@ def run(
                     progress(i, total)
 
         def _work(img, lrep, ltim, num):
+            # the page image travels back with the pieces: the writer saves it
+            # first and closes it afterwards, so nothing is read after close
             try:
-                return _render_page(img, cfg, translator, lrep, num, debug_dir, verify, ltim)
-            finally:
+                pieces = _render_page(img, cfg, translator, lrep, num, debug_dir, verify, ltim)
+            except BaseException:
                 img.close()
+                raise
+            return img, pieces
 
         try:
             for i, src in enumerate(sources, start=1):
