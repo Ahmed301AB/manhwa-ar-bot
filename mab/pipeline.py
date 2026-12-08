@@ -1028,7 +1028,7 @@ _MANUAL = {
 _MANUAL_INK = {
     1: [((140, 7128, 554, 7434), "Bingo~")],
     3: [((60, 7060, 615, 7415), "I NEED TO GO, TIE HER UP AND PLAY WITH HER!!!")],
-    7: [((59, 2581, 352, 2792), "OH~")],
+    7: [((59, 2581, 352, 2792), "OW~", "آخ~")],
     9: [((40, 2200, 660, 2582), "DID YOU REALLY THINK YOU COULD STOP ME WITH JUST THIS?!"),
         ((45, 5990, 495, 6212), "THEN...!")],
 }
@@ -1041,15 +1041,19 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
     if not targets:
         return img
     a = np.asarray(orig.convert("L")).astype(np.int16)
+    a_now = np.asarray(img.convert("L")).astype(np.int16)
     H, W = a.shape
     todo = []
-    for (x0, y0, x1, y1), en in targets:
+    for tgt in targets:
+        (x0, y0, x1, y1), en = tgt[0], tgt[1]
+        fallback = tgt[2] if len(tgt) > 2 else ""
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
         patch = a[y0:y1, x0:x1]
         bh, bw = patch.shape
         if bh < 20 or bw < 20:
             continue
         ink = patch < 120
+        ink |= a_now[y0:y1, x0:x1] < 120
         lab, n = ndimage.label(ink)
         keep = np.zeros_like(ink)
         for i, sl in enumerate(ndimage.find_objects(lab)):
@@ -1070,14 +1074,18 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
             log.warning("manual ink p%d refused: no lettering found in %r", number, en[:40])
             continue
         ys, xs = np.where(keep)
-        todo.append(((x0, y0, x1, y1), en, keep, (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)))
+        todo.append(((x0, y0, x1, y1), en, keep, (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1),
+                     fallback))
     if not todo:
         return img
     t0 = time.time()
-    arabic = translator.translate([en for _, en, _, _ in todo])
+    arabic = translator.translate([t[1] for t in todo])
     stats["translate"] = stats.get("translate", 0.0) + (time.time() - t0)
-    for ((x0, y0, x1, y1), en, keep, (bx0, by0, bx1, by1)), ar in zip(todo, arabic):
+    for ((x0, y0, x1, y1), en, keep, (bx0, by0, bx1, by1), fallback), ar in zip(todo, arabic):
         ar = render.fit_for_bubble(render.drop_missing(render.sanitize(ar or ""), cfg.font_path))
+        if not ar and fallback:
+            ar = render.fit_for_bubble(fallback)
+            log.warning("manual ink p%d: model gave nothing for %r, using %r", number, en[:40], ar)
         if not ar:
             log.warning("manual ink p%d: no arabic for %r", number, en[:40])
             continue
