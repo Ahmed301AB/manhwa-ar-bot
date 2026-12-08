@@ -1201,6 +1201,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
     H, W = a.shape
     todo = []
     budget = 30
+    vision_left = [6]          # model reads are slow and paid: a few per page
     seen_lines = []
     kept_regions = []
     for r in regions:
@@ -1285,8 +1286,12 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
                 # last reader: the model looks at the crop. Tesseract loses a
                 # handful of lines per chapter at every zoom, and a line left in
                 # English inside a bubble is the one thing that must not ship.
+                # Only for ink that is line-shaped and big enough to be a line:
+                # the bubble's spray is neither, and asking the model about
+                # spray invites a hallucinated line painted over the bubble.
                 reader = getattr(translator, "read_crop", None)
-                if reader is not None:
+                if (reader is not None and vision_left[0] > 0
+                        and (box[2] - box[0]) >= 60 and int(line_keep.sum()) >= 200):
                     wide2 = orig.crop((max(0, box[0] - 40), max(0, box[1] - 40),
                                        min(W, box[2] + 40), min(H, box[3] + 40)))
                     try:
@@ -1296,6 +1301,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
                         t3 = ""
                     if _plausible_english(t3):
                         text, conf = t3, 80.0
+                        vision_left[0] -= 1
                         log.info("p%d: model read %r for a line OCR lost", number, t3[:60])
             if not text or not _plausible_english(text):
                 continue
