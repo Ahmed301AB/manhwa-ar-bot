@@ -106,6 +106,25 @@ def _summary(text: str) -> None:
         log.warning("could not write the step summary: %s", exc)
 
 
+def _notify_done(text: str) -> None:
+    """Tell the user the edits are finished, in their own chat.
+
+    A run dispatched with chat_id 0 works to an artifact and says nothing to
+    anyone. When NOTIFY_CHAT_ID names a real chat, one short message goes there
+    at the end of a successful chapter, and only on success: an announcement
+    must never land ahead of the work being real.
+    """
+    chat_id = (os.environ.get("NOTIFY_CHAT_ID") or "").strip()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN") or ""
+    if not chat_id or not token or chat_id == "0":
+        return
+    try:
+        Chat(token, int(chat_id), 0).say(text)
+        log.info("notified chat %s", chat_id)
+    except Exception as exc:  # noqa: BLE001 - a failed notice must not fail the chapter
+        log.warning("notify failed: %s", exc)
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config.load()
@@ -169,6 +188,10 @@ def main() -> int:
         )
         chat.document(final, caption)
         chat.edit(caption)
+        _notify_done(
+            "✅ التعديلات خلصت.\n"
+            "جرّب الشابتر الجاي وأنا مستني."
+        )
         log.info("job done in %.1fs: %s", time.time() - started, rep.summary_ar())
         _summary(
             f"### chapter done\n"

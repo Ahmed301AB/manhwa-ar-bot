@@ -18,6 +18,10 @@ on:
         description: Status message to edit (0 sends a new one)
         required: false
         default: "0"
+      notify_chat_id:
+        description: Chat to tell the edits are done (empty sends no notice)
+        required: false
+        default: ""
       source:
         description: Chapter link or number
         required: true
@@ -76,6 +80,7 @@ jobs:
           PAGE_TARGET_RATIO: "1.45"
           WORKDIR: /tmp/manhwa-bot
           CHAT_ID: ${{ github.event.client_payload.chat_id || inputs.chat_id }}
+          NOTIFY_CHAT_ID: ${{ github.event.client_payload.notify_chat_id || inputs.notify_chat_id || '' }}
           MESSAGE_ID: ${{ github.event.client_payload.message_id || inputs.message_id }}
           SOURCE: ${{ github.event.client_payload.source || inputs.source }}
           SERIES_URL: ${{ github.event.client_payload.series_url || inputs.series_url }}
