@@ -123,7 +123,7 @@ jobs:
           # four model calls in flight: one sender thread made every call in the
           # chapter wait for the one before it, which is where chapter 25's
           # forty-five minutes went
-          TRANSLATE_PARALLEL: "4"
+          TRANSLATE_PARALLEL: "6"
           PAGE_WORKERS: "6"
           PAGE_WINDOW: "12"
           MAX_PAGES: "60"

@@ -643,6 +643,37 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
+    if not force and cfg.provider != "none":
+        # Nothing is asked of the model until the block looks like dialogue. These
+        # tests used to run after the call, so a page that OCR read twenty blocks
+        # from, most of them hatching and shading ("aA i a a a 1 aan"), paid for
+        # twenty translations and lettered five. Chapter 25 spent 185 calls on 29
+        # pages that way and ran out of its forty-five minutes with every page
+        # drawn and no PDF written.
+        keep = []
+        for b in blocks:
+            if (b.y1 - b.y0) < 24 or (b.x1 - b.x0) < 34:
+                rep.skipped_sfx += 1
+                log.info("too small to hold a line, left as drawn: %r", (b.text or "")[:40])
+                continue
+            if not _plausible_english(b.text):
+                rep.skipped_sfx += 1
+                log.info("no english word in it, left as drawn: %r", (b.text or "")[:40])
+                continue
+            if orig is not None:
+                try:
+                    _g = bubble.panel_kind(orig, b.box)
+                except Exception:  # noqa: BLE001 - never let this stop a page
+                    _g = None
+                if _g is None and not _is_lettering(orig, b.box):
+                    if not (bubbles and _inside_bubble(orig, b.box, bubbles)):
+                        rep.skipped_sfx += 1
+                        log.info("ink is not lettering, left as drawn: %r", (b.text or "")[:40])
+                        continue
+            keep.append(b)
+        blocks = keep
+        if not blocks:
+            return img
     texts = []
     for b in blocks:
         fixed = _SOURCE_FIXES.get((number, (b.text or "").strip().lower().rstrip(".!~? ")))
