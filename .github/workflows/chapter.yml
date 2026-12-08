@@ -89,8 +89,9 @@ jobs:
           # provider is selectable by name, with no code change
           TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
-          TRANSLATE_KEY_ENV: ${{ vars.TRANSLATE_KEY_ENV }}
           TRANSLATE_RPM: ${{ vars.TRANSLATE_RPM }}
+          # the key always arrives as TRANSLATE_API_KEY here, so TRANSLATE_KEY_ENV
+          # stays unset in the workflow: a name it pointed at would have no secret
           TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
           # the model this key answers with most often today: flash-lite and
           # flash-latest spend their day allowance early, gemma keeps serving
