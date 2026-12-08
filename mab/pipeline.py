@@ -1454,6 +1454,13 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                              painted, paint_boxes, bubbles)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
+        # the second pass letters what the first one missed, and a bubble with
+        # two lines can come out of it with the second line still in English
+        # under fresh Arabic ("لماذا أنت" over "SURPRISED?"). The found-ink pass
+        # therefore runs again here, last, so anything still dark inside a
+        # bubble after every other pass is lettered by it.
+        img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
+                             painted, paint_boxes, bubbles)
         # the art check runs after every change to the page: ink that went away
         # outside a painted box is damage, and it outranks any English left over
         for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes, blocks):
