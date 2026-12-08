@@ -20,6 +20,7 @@ from pathlib import Path
 import requests
 
 from .config import Config
+from . import providers
 from .pipeline import run
 
 log = logging.getLogger("mab.job_runner")
@@ -133,7 +134,7 @@ def main() -> int:
         return 2
     for problem in cfg.check():
         print("configuration problem:", problem)
-        if cfg.provider in ("gemini", "openai"):
+        if providers.resolve(cfg.provider) is not None:
             return 2
 
     source = (os.environ.get("SOURCE") or "").strip()

@@ -676,7 +676,8 @@ class Translator:
             co = self._co = _Coalescer(
                 self._translate_chunk,
                 window=window,
-                max_items=int(os.environ.get("TRANSLATE_BATCH", "40") or 40),
+                max_items=int(os.environ.get("TRANSLATE_BATCH", "0")
+                              or getattr(self._spec, "batch", 40) or 40),
             )
         return co.ask(payload)
 
@@ -701,6 +702,10 @@ class Translator:
                 {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
             ],
         }
+        # without this the service's own default cap applies, and a reasoning
+        # model spends it thinking and answers with an incomplete array
+        if prov.max_tokens:
+            body["max_tokens"] = prov.max_tokens
         budget = float(os.environ.get("TRANSLATE_429_BUDGET", "180") or 180)
         deadline = time.time() + budget
         max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "2"))

@@ -19,6 +19,7 @@ from queue import Queue
 import requests
 
 from .config import Config
+from . import providers
 from .pipeline import Report, run
 
 log = logging.getLogger("mab.bot")
@@ -294,6 +295,11 @@ class Bot:
             "source": source,
             "series_url": self.series_for(chat_id),
         }
+        # only pin the provider when this host was told which one to use, so the
+        # workflow's own default (cloudflare) stands otherwise
+        provider = (os.environ.get("TRANSLATE_PROVIDER") or "").strip()
+        if provider:
+            payload["provider"] = provider
         try:
             r = self.session.post(
                 f"https://api.github.com/repos/{repo}/dispatches",
@@ -544,7 +550,7 @@ def main() -> int:
         return 2
     for problem in cfg.check():
         print("configuration problem:", problem)
-        if cfg.provider in ("gemini", "openai"):
+        if providers.resolve(cfg.provider) is not None:
             return 2
     threading.Thread(target=health_server, daemon=True).start()
     bot = Bot(cfg)

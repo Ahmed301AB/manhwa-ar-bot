@@ -64,9 +64,11 @@ class FakeSession:
     def __init__(self, script):
         self.script = list(script)
         self.calls: list[str] = []
+        self.bodies: list[dict] = []
 
     def post(self, url, headers=None, json=None, timeout=None):
         self.calls.append(url)
+        self.bodies.append(json or {})
         return self.script.pop(0) if len(self.script) > 1 else self.script[0]
 
 
@@ -161,6 +163,9 @@ def main() -> int:
     check("that provider answers through the shared chat path", got == ["مرحبا"])
     url = other._local.session.calls[-1]
     check("it is called at its own base URL", url == "https://api.example.test/v1/chat/completions", url)
+    body = other._local.session.bodies[-1]
+    check("the request carries an output cap, so reasoning cannot eat the answer",
+          body.get("max_tokens") == 4096, str(body.get("max_tokens")))
 
     # a refusal belongs to the provider that gave it
     other._cool("test-model", 900)

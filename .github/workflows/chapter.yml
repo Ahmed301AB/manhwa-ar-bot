@@ -30,9 +30,9 @@ on:
         required: false
         default: ""
       provider:
-        description: Translate provider (gemini, or none for a dry run)
+        description: Translate provider (cloudflare, gemini, or none for a dry run)
         required: false
-        default: "gemini"
+        default: "cloudflare"
 
 permissions:
   contents: read
@@ -83,7 +83,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'gemini' }}
+          TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'cloudflare' }}
           # a provider that is not in mab/providers.py needs nothing but these:
           # set them as repository variables (and the key as a secret) and the
           # provider is selectable by name, with no code change

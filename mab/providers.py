@@ -33,6 +33,8 @@ class Provider:
     model: str = ""
     key_env: str = ""             # the environment variable holding the key
     rpm: int = 12                 # calls a minute, this provider alone
+    batch: int = 40               # most lines one request may carry
+    max_tokens: int = 4096        # output cap sent with each request, 0 to omit
     headers: dict = field(default_factory=dict)
 
     @property
@@ -62,6 +64,21 @@ PROVIDERS: dict[str, Provider] = {
         model=_env("GEMINI_MODEL", "gemini-flash-lite-latest"),
         key_env="GEMINI_API_KEY",
         rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+    ),
+    "cloudflare": Provider(
+        name="cloudflare",
+        kind="openai",
+        base_url=_env("TRANSLATE_BASE_URL") or (
+            "https://api.cloudflare.com/client/v4/accounts/%s/ai/v1"
+            % _env("CLOUDFLARE_ACCOUNT_ID") if _env("CLOUDFLARE_ACCOUNT_ID") else ""
+        ),
+        model=_env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it"),
+        key_env="TRANSLATE_API_KEY",
+        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+        # gemma on Workers AI spends most of its output budget reasoning before
+        # it writes: 40 lines came back as an incomplete array, 20 came back clean
+        batch=20,
+        max_tokens=4096,
     ),
     "openai": Provider(
         name="openai",
@@ -95,10 +112,17 @@ def resolve(name: str) -> Provider | None:
         return None
     if name in PROVIDERS:
         prov = PROVIDERS[name]
+        changes = {}
         rpm = int(_env("TRANSLATE_RPM", "0") or 0)
         if rpm and rpm != prov.rpm:
-            prov = Provider(**{**prov.__dict__, "rpm": rpm})
-        return prov
+            changes["rpm"] = rpm
+        batch = int(_env("TRANSLATE_BATCH", "0") or 0)
+        if batch and batch != prov.batch:
+            changes["batch"] = batch
+        tokens = int(_env("TRANSLATE_MAX_TOKENS", "0") or 0)
+        if tokens and tokens != prov.max_tokens:
+            changes["max_tokens"] = tokens
+        return Provider(**{**prov.__dict__, **changes}) if changes else prov
     base = _env("TRANSLATE_BASE_URL")
     model = _env("TRANSLATE_MODEL")
     if not base or not model:
