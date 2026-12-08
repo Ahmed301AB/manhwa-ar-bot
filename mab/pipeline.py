@@ -665,13 +665,19 @@ def _plausible_english(text: str) -> bool:
     # wiped the explosion behind it. Counting word-length tokens instead of
     # hunting for one real word keeps noisy dialogue ("Ze SSS HE'S JUST A HUMAN
     # TO00.") and refuses that.
+    low = set(re.findall(r"[a-z]+", t.lower()))
     if len(words) >= 2 and len(words) >= 0.35 * len(tokens):
+        # mixed case with no common word in it is an OCR reading of strokes, not
+        # lettering: "aad Ak 2 ase" was read off a bubble and lettered as
+        # "عاد 2 آسيا". Hand lettering is all caps or all lowercase; a line that
+        # switches case mid-word carries no words.
+        if not (low & _COMMON_WORDS) and re.search(r"[a-z]", t) and re.search(r"[A-Z]", t):
+            return False
         return True
     # "AH, SHIT... SO HE'S ALIVE?" is six tokens, two of them word-length, and
     # the ratio test refused it as noise: contractions and interjections split a
     # real line into scraps. A line carrying common English words is dialogue,
     # and the OCR reading of hatching or an explosion carries none of them.
-    low = set(re.findall(r"[a-z]+", t.lower()))
     if low & _COMMON_WORDS and len([x for x in tokens if len(x) >= 2]) >= 2:
         return True
     if len(words) == 1:
