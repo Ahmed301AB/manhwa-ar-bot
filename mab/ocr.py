@@ -171,24 +171,58 @@ def ocr_words(image: Image.Image, min_conf: float = 55.0, scale: float = 1.0,
         band = 400
         negatives = 0
         for by in range(0, tile_arr.shape[0], band):
-            if negatives >= 2:
+            if negatives >= 6:
                 break
             sub = tile_arr[by : by + band]
-            if sub.size and float((sub < 90).mean()) > 0.35:
-                # only bands the plain pass could not read at all
-                if any(by <= w.cy <= by + band for w in tile_words):
+            if not sub.size or float((sub < 90).mean()) <= 0.30:
+                continue
+            # White lettering on a black panel is the same lettering as black on
+            # white, and the plain pass reads it as nothing or as junk. Every dark
+            # band is therefore read inverted too, whether or not the plain pass
+            # found something there: gating this on "the plain pass read nothing"
+            # is why the narration captions on pages 11 and 12 stayed in English
+            # while the OCR logged a confident half-read of one of them.
+            negatives += 1
+            inv = Image.fromarray(255 - sub)
+            cands = []
+            for w in _run_tsv(inv):
+                w.y0 += by
+                w.y1 += by
+                if len(w.text.strip(" .-—'")) < 2 or not re.search(r"[A-Za-z]{2,}", w.text):
                     continue
-                negatives += 1
-                inv = Image.fromarray(255 - sub)
-                for w in _run_tsv(inv):
-                    w.y0 += by
-                    w.y1 += by
-                    # dark artwork produces confident-looking junk, so only accept
-                    # clearly read words from the negative pass
-                    if w.conf < 75 or len(w.text) < 3:
-                        continue
-                    if not any(_iou(w, t) > 0.5 for t in tile_words):
-                        tile_words.append(w)
+                if any(_iou(w, t) > 0.5 for t in tile_words):
+                    continue
+                cands.append(w)
+            if not cands:
+                continue
+            # dark artwork produces confident-looking junk, so a shaky word is
+            # only taken when it sits on a line with a clearly read one
+            sure = [w for w in cands if w.conf >= 85]
+            keep = list(sure)
+            for w in cands:
+                if w in sure or w.conf < 70:
+                    continue
+                if any(
+                    abs(w.cy - a.cy) < 1.3 * max(8, a.h)
+                    and w.x0 < a.x1 + 6 * max(8, a.h)
+                    and a.x0 < w.x1 + 6 * max(8, a.h)
+                    for a in sure
+                ):
+                    keep.append(w)
+            if keep:
+                # the plain pass reads white-on-black as fragments ("THIS" next to
+                # a confident "UXT)"), and those fragments end up concatenated into
+                # the caption we hand the translator. Where the inverted pass read
+                # the line, the plain pass's words on that line go.
+                lo = min(w.x0 for w in keep)
+                hi = max(w.x1 for w in keep)
+                cy0 = min(w.cy for w in keep)
+                cy1 = max(w.cy for w in keep)
+                tile_words = [
+                    w for w in tile_words
+                    if not (lo - 4 <= w.cx <= hi + 4 and cy0 - 0.6 * max(8, w.h) <= w.cy <= cy1 + 0.6 * max(8, w.h))
+                ]
+                tile_words.extend(keep)
         for w in tile_words:
             if w.conf < min_conf:
                 # kept aside: a word sitting next to a confidently read one is

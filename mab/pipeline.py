@@ -84,6 +84,38 @@ def leftover_english(img: Image.Image, cfg) -> list[str]:
     return out
 
 
+def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
+    """English still readable inside a bubble or a lettering panel.
+
+    The old check OCRed the whole page, so it could not tell a bubble from a shop
+    sign and never failed a chapter: the run of 8 Dec reported success with 26
+    English lines on the pages. This one only counts text that sits where
+    lettering belongs, which is what a reader sees as a mistake.
+    """
+    regions = _bubble_regions(img)
+    out = []
+    for blk in ocr.find_blocks(img, cfg):
+        text = (blk.text or "").strip()
+        if blk.conf < 80 or not text:
+            continue
+        # Tesseract reading Arabic lettering produces latin-looking junk
+        # ("lets Jasll aula qc jo"), so a block only counts as English when it
+        # reads as shouting caps: that is how this lettering is drawn, and no
+        # Arabic line has ever come back that way.
+        toks = [t for t in re.split(r"\s+", text) if t]
+        caps = [t for t in toks if re.fullmatch(r"[A-Z][A-Z'’,.\-!?]*", t)]
+        if len(toks) < 1 or len(caps) < max(1, len(toks) - 1):
+            continue
+        if len("".join(caps)) < 3:
+            continue
+        inside = bool(regions) and _inside_bubble(img, blk.box, regions)
+        if not inside:
+            inside = bubble.panel_kind(img, blk.box) is not None
+        if inside:
+            out.append(text)
+    return out
+
+
 _KOREAN = re.compile(r"[\uac00-\ud7a3\u3130-\u318f]")
 
 
@@ -538,6 +570,25 @@ def _region_of(box, regions):
     return None
 
 
+def _covered_by_paint(box, painted, frac=0.55) -> bool:
+    """True only when most of this block has already been painted over.
+
+    This used to be a centre-point test, and a bubble holding two lines of
+    English came out of it with one line lettered and the other left as drawn:
+    the second line's centre fell inside the box painted for the first. The
+    question worth asking is how much of the block is already covered, not
+    whether its middle happens to be.
+    """
+    x0, y0, x1, y1 = box
+    area = max(1, (x1 - x0) * (y1 - y0))
+    covered = 0
+    for (a0, b0, a1, b1) in painted:
+        ix = max(0, min(x1, a1) - max(x0, a0))
+        iy = max(0, min(y1, b1) - max(y0, b0))
+        covered += ix * iy
+    return covered >= frac * area
+
+
 def _overlaps_painted(box, painted, frac=0.4):
     """True when this box mostly covers a line already lettered.
 
@@ -556,6 +607,37 @@ def _overlaps_painted(box, painted, frac=0.4):
     return False
 
 
+def _fix_read_digits(text: str) -> str:
+    """A question mark read as a digit.
+
+    The OCR reads "COULD IT BE?" as "COULD IT BE2", the model carries the 2 into
+    the Arabic, and the bubble ends up with a number in it that never existed
+    ("!2", "5 هناك", "0 إذن"). A digit glued to the end of a word, with nothing
+    but punctuation after it, is punctuation.
+    """
+    if not text:
+        return text
+    out = re.sub(r"(?<=[A-Za-z])2(?=[\s.!?…]*$)", "?", text)
+    out = re.sub(r"(?<=[A-Za-z])[1l](?=[\s.!?…]*$)", "!", out)
+    return out
+
+
+def _note_left(rep, number, blk, why: str, ground, in_bubble: bool) -> None:
+    """Record English dialogue we found on lettering ground and did not letter.
+
+    This is what a reader sees as a mistake, so it is what fails the chapter: a
+    run that leaves "FIND HER QUICKLY!!" in a bubble must not report success.
+    """
+    text = (blk.text or "").strip()
+    if not text:
+        return
+    if ground is None and not in_bubble:
+        return                       # a sign, an SFX, lettering on the art
+    if not (_plausible_english(text) or text.lower().strip(" .!?…") in _ONE_WORD_LINES):
+        return
+    rep.leftover_english.append(f"p{number}: {text[:60]} ({why})")
+
+
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                    paint_boxes=None, orig=None, bubbles=None, force=False):
     """Translate and letter these blocks on `img`. Returns the new image."""
@@ -564,7 +646,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     texts = []
     for b in blocks:
         fixed = _SOURCE_FIXES.get((number, (b.text or "").strip().lower().rstrip(".!~? ")))
-        texts.append(fixed or b.text)
+        texts.append(_fix_read_digits(fixed or b.text))
     _t1 = time.time()
     arabic = translator.translate(texts)
     # two lines coming back as the same Arabic means one of them answered with
@@ -592,8 +674,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     jobs = []
     for i in order:
         blk, ar = blocks[i], arabic[i]
-        cx, cy = (blk.x0 + blk.x1) // 2, (blk.y0 + blk.y1) // 2
-        if not force and any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
+        if not force and _covered_by_paint(blk.box, painted):
             rep.skipped_no_bubble += 1
             log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
             continue
@@ -606,6 +687,16 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             rep.skipped_no_bubble += 1
             log.info("overlaps a line already lettered, left as drawn: %r", (blk.text or "")[:40])
             continue
+        # what the lettering is drawn on: a light bubble or box, or a black
+        # narration panel with white letters. Both are lettering ground; artwork
+        # is neither.
+        ground = None
+        in_bubble = False
+        if orig is not None and cfg.provider != "none":
+            try:
+                ground = bubble.panel_kind(orig, blk.box)
+            except Exception:  # noqa: BLE001 - never let this stop a page
+                ground = None
         if cfg.provider != "none":
             # decide before touching the art: a block we will not letter must be
             # left exactly as drawn, never painted over and left empty
@@ -617,7 +708,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if not force and orig is not None and not _is_lettering(orig, blk.box):
+            if not force and orig is not None and ground is None and not _is_lettering(orig, blk.box):
                 # folds, shading or a sound effect: OCR read shapes, not words.
                 # Painting here put a white hole in the drawing with nonsense
                 # Arabic inside it, so the block is left exactly as drawn.
@@ -637,11 +728,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 _a = np.asarray(orig.convert("L"))
                 _H, _W = _a.shape
                 _w = _a[max(0, blk.y0 - 6):min(_H, blk.y1 + 6), max(0, blk.x0 - 6):min(_W, blk.x1 + 6)]
-                if _w.size and float((_w > 200).mean()) < 0.45:
+                if _w.size and float((_w > 200).mean()) < 0.45 and ground is None:
                     rep.skipped_no_bubble += 1
                     log.info("on the artwork, not on paper, left as drawn: %r", (blk.text or "")[:40])
                     continue
-            if not force and _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
+            if not force and _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble and ground is None:
                 # a word on light ground inside a closed bubble outline is
                 # dialogue by construction; anything outside one is judged by
                 # its shape, exactly as before
@@ -666,11 +757,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if not ar:
                 rep.skipped_no_arabic += 1
                 log.info("no usable arabic for %r", (blk.text or "")[:40])
+                _note_left(rep, number, blk, "no arabic", ground, in_bubble)
                 continue
             if render.is_transliteration(ar):
                 rep.skipped_no_arabic += 1
                 log.info("spelled-out letters, left as drawn: %r -> %r",
                          (blk.text or "")[:40], ar[:60])
+                _note_left(rep, number, blk, "transliteration", ground, in_bubble)
                 continue
         bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
         if cfg.provider != "none" and not render.fits_readably(
@@ -686,6 +779,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
             rep.skipped_no_bubble += 1
             log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
+            _note_left(rep, number, blk, "no cover", ground, in_bubble)
             continue
         img, box, colour, paint = covered
         if paint_boxes is not None:
@@ -696,6 +790,17 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if len(re.findall(r"[A-Za-z]{3,}", blk.text or "")) < 2:
             log.warning("painted a doubtful source line: %r", (blk.text or "")[:40])
         painted.append(box)
+        # paint that stops short of the line leaves its tail readable under the
+        # Arabic ("THIS ISN'T" over the translation). Measured here, and reported
+        # as a warning until there is a run's worth of evidence for gating on it.
+        bx0, by0, bx1, by1 = blk.box
+        barea = max(1, (bx1 - bx0) * (by1 - by0))
+        cov = 0
+        for (a0, b0, a1, b1) in painted:
+            cov += max(0, min(bx1, a1) - max(bx0, a0)) * max(0, min(by1, b1) - max(by0, b0))
+        if cov < 0.85 * barea:
+            log.warning("paint covers %d%% of the line, english may show: %r",
+                        int(100 * cov / barea), (blk.text or "")[:40])
         if ar.strip() == blk.text.strip():
             rep.untranslated.append(f"p{number}: {blk.text[:70]}")
         jobs.append((blk, ar, box, colour))
@@ -1692,8 +1797,10 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d kind=%s",
                         number, x0, y0, x1, y1, px, kind)
     stats["draw"] = stats.get("draw", 0.0) + (time.time() - _t2)
-    if verify:
-        rep.leftover_english.extend(f"p{number}: {t}" for t in leftover_english(img, cfg))
+    # every page is judged, not only a verify run: a green run has to mean the
+    # pages are clean, or the count means nothing
+    for t in _latin_leftovers(img, cfg):
+        rep.leftover_english.append(f"p{number}: {t}")
     if debug_dir:
         debug_dir.mkdir(parents=True, exist_ok=True)
         img.save(debug_dir / f"page_{number:03d}_ar.png")
@@ -1909,6 +2016,13 @@ def run(
             raise TranslationUnavailable(
                 f"{len(missed)} bubble line(s) could not be translated: "
                 + " | ".join(t[:60] for t in missed[:5])
+            )
+        left = [t for t in rep.leftover_english]
+        if left:
+            pages = sorted({t.split(":")[0] for t in left})
+            raise TranslationUnavailable(
+                f"{len(left)} line(s) still in English on {len(pages)} page(s) "
+                f"({', '.join(pages[:12])}): " + " | ".join(t[:50] for t in left[:4])
             )
         if skipped_budget:
             raise TranslationUnavailable(

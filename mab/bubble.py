@@ -131,6 +131,40 @@ def _rect_panel(light: np.ndarray, blk: tuple[int, int, int, int]):
     return left, top, right, bottom
 
 
+def panel_kind(img: Image.Image, box: tuple[int, int, int, int], pad: int | None = None):
+    """Which way round a text block's ground is: "light", "dark", or None.
+
+    A speech bubble is light lettering ground, and so is a white narration box.
+    A black narration panel is white lettering on dark ground, and every test in
+    this file used to look only for light ground, so those panels were invisible:
+    pages 11 and 12 of chapter 23 came out with their captions untouched.
+    """
+    x0, y0, x1, y1 = box
+    h = max(1, y1 - y0)
+    pad = int(pad if pad is not None else max(6, h * 0.45))
+    crop = img.crop((max(0, x0 - pad), max(0, y0 - pad),
+                     min(img.width, x1 + pad), min(img.height, y1 + pad))).convert("L")
+    a = np.asarray(crop).astype(int)
+    if not a.size:
+        return None
+    ring = np.concatenate([a[0, :], a[-1, :], a[:, 0], a[:, -1]])
+    if not ring.size:
+        return None
+    ground = float(np.median(ring))
+    if float(ring.std()) > 26:
+        return None          # the ground around it is a drawing, not a panel
+    inner = a[max(0, pad) : a.shape[0] - pad, max(0, pad) : a.shape[1] - pad]
+    if inner.size:
+        flat = float((np.abs(inner - ground) < 40).mean())
+        if flat < 0.55:
+            return None      # mostly drawing inside the box: not lettering ground
+    if ground < 95:
+        return "dark"
+    if ground > 165:
+        return "light"
+    return None
+
+
 def cover(img: Image.Image, block: Block, strict: bool = False):
     """Paint over one text block. Returns (image, box_for_arabic, background_colour).
 
@@ -227,6 +261,23 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         else:
             use_reach = False
 
+    if not use_reach and panel_kind(img, block.box) == "dark":
+        # white lettering on a black panel: the light flood cannot fire there and
+        # _rect_panel below only knows white boxes, so the same rectangle test
+        # runs against the dark mask and the panel is painted dark
+        dark = (gray < 95) & (sat < 80)
+        dark_panel = _rect_panel(dark, blk)
+        if dark_panel is not None:
+            vals = arr[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]].reshape(-1, 3)
+            if len(vals):
+                use_reach = True
+                local = np.zeros_like(dark)
+                local[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]] = True
+                fill = np.zeros_like(dark)
+                fill[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]] = True
+                colour = tuple(int(v) for v in np.median(vals, axis=0))
+                if False:
+                    pass
     if not use_reach and panel is None:
         m = max(6, int(0.10 * bw_s))
         my = max(6, int(0.14 * bh_s))
