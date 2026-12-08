@@ -616,6 +616,17 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # bubble; only a phrase is trusted to the bubble path
             in_bubble = (bool(bubbles) and orig is not None
                          and _inside_bubble(orig, blk.box, bubbles))
+            if not force and not in_bubble and orig is not None:
+                # not in a bubble and not on light paper: it is lettering drawn on
+                # the artwork (a face, a sign, speed lines). Painting there put
+                # Arabic on a character's face in chapter 20, so it stays as drawn.
+                _a = np.asarray(orig.convert("L"))
+                _H, _W = _a.shape
+                _w = _a[max(0, blk.y0 - 6):min(_H, blk.y1 + 6), max(0, blk.x0 - 6):min(_W, blk.x1 + 6)]
+                if _w.size and float((_w > 200).mean()) < 0.45:
+                    rep.skipped_no_bubble += 1
+                    log.info("on the artwork, not on paper, left as drawn: %r", (blk.text or "")[:40])
+                    continue
             if not force and _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
                 # a word on light ground inside a closed bubble outline is
                 # dialogue by construction; anything outside one is judged by
@@ -1406,7 +1417,7 @@ def _best_line_read(crop):
     return best, best_conf
 
 
-def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, paint_boxes, regions):
+def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, paint_boxes, regions, final=False):
     """Letter whatever Latin is still sitting inside a bubble, found not listed.
 
     Chapter 21 needed eight boxes typed by eye for lines the detector never
@@ -1457,11 +1468,19 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         bh, bw = patch.shape
         ink = (patch < 150) | (a_now[y0:y1, x0:x1] < 150)
         # never read back what this page has already lettered
-        for p in painted:
-            ix0, iy0 = max(0, p[0] - x0 - 3), max(0, p[1] - y0 - 3)
-            ix1, iy1 = min(bw, p[2] - x0 + 3), min(bh, p[3] - y0 + 3)
-            if ix1 > ix0 and iy1 > iy0:
-                ink[iy0:iy1, ix0:ix1] = False
+        if final:
+            # last pass: a painted box is a rectangle and the line under it can
+            # sit inside that rectangle ("SURPRISED?" under "WHY ARE YOU"), so
+            # what counts as lettered is the pixels the paint actually changed.
+            # Dark ink the page still has exactly as drawn is leftover English.
+            unchanged = np.abs(a_now[y0:y1, x0:x1] - patch) < 25
+            ink &= unchanged
+        else:
+            for p in painted:
+                ix0, iy0 = max(0, p[0] - x0 - 3), max(0, p[1] - y0 - 3)
+                ix1, iy1 = min(bw, p[2] - x0 + 3), min(bh, p[3] - y0 + 3)
+                if ix1 > ix0 and iy1 > iy0:
+                    ink[iy0:iy1, ix0:ix1] = False
         if int(ink.sum()) < 60:
             continue
         lab, n = ndimage.label(ink)
@@ -1498,7 +1517,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
             kx0, ky0 = int(xs.min()), int(ys.min())
             kx1, ky1 = int(xs.max()) + 1, int(ys.max()) + 1
             box = (x0 + kx0, y0 + ky0, x0 + kx1, y0 + ky1)
-            if any(_boxes_touch(box, p) for p in painted):
+            if not final and any(_boxes_touch(box, p) for p in painted):
                 continue
             if any(_boxes_touch(box, q, margin=2) for q in seen_lines):
                 continue
@@ -1506,13 +1525,16 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
             budget -= 1
             cx0, cy0 = max(0, box[0] - 8), max(0, box[1] - 8)
             cx1, cy1 = min(W, box[2] + 8), min(H, box[3] + 8)
-            crop = orig.crop((cx0, cy0, cx1, cy1))
+            # the last pass reads from the page as it stands, so the neighbouring
+            # line that is already Arabic is not read back as English
+            src_img = img if final else orig
+            crop = src_img.crop((cx0, cy0, cx1, cy1))
             text, conf = _best_line_read(crop)
             if not _plausible_english(text):
                 # a tight crop of tall thin lettering ("THEN...!") reads as one
                 # stray letter; the same line with its bubble's white around it
                 # reads whole, so widen before giving up
-                wide = orig.crop((max(0, box[0] - 24), max(0, box[1] - 24),
+                wide = src_img.crop((max(0, box[0] - 24), max(0, box[1] - 24),
                                   min(W, box[2] + 24), min(H, box[3] + 24)))
                 t2, c2 = _best_line_read(wide)
                 if _plausible_english(t2) and len(t2) > len(text or ""):
@@ -1527,7 +1549,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
                 reader = getattr(translator, "read_crop", None)
                 if (reader is not None and vision_left[0] > 0
                         and (box[2] - box[0]) >= 60 and int(line_keep.sum()) >= 200):
-                    wide2 = orig.crop((max(0, box[0] - 40), max(0, box[1] - 40),
+                    wide2 = src_img.crop((max(0, box[0] - 40), max(0, box[1] - 40),
                                        min(W, box[2] + 40), min(H, box[3] + 40)))
                     try:
                         t3 = reader(wide2) or ""
@@ -1643,7 +1665,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # therefore runs again here, last, so anything still dark inside a
         # bubble after every other pass is lettered by it.
         img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
-                             painted, paint_boxes, bubbles)
+                             painted, paint_boxes, bubbles, final=True)
         # a line's paint can stop a letter short, leaving "IN" or "UP" inside an
         # otherwise Arabic bubble: clear those leftovers here, last
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
