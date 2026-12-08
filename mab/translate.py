@@ -904,28 +904,22 @@ class Translator:
             chunk = chunk[: len(lines)]
             payload = self._context_payload(chunk, texts)
             translated = None
-            if self._spec is not None and self._is_down():
-                try:
-                    translated = self._pollinations(payload)
-                    self.fallback_used += len(lines)
-                except Exception as exc0:  # noqa: BLE001
-                    log.warning("pollinations after gemini: %s", exc0)
             try:
                 if translated is None:
                     translated = self._ask_shared(payload)
             except Exception as exc:  # noqa: BLE001
                 log.warning("translation failed for %d lines: %s", len(lines), exc)
                 # a second engine keeps the Arabic fluent instead of literal
-                try:
-                    translated = self._pollinations(payload)
-                    self.fallback_used += len(lines)
-                    log.info("pollinations covered %d lines", len(lines))
-                except Exception as exc1:  # noqa: BLE001
-                    log.warning("pollinations failed for %d lines: %s", len(lines), exc1)
-                    if self.provider == "gemini":
-                        log.warning("asking each of %d lines on its own", len(lines))
-                        self._recover_alone(chunk, result, texts)
-                        continue
+                # Pollinations is out of the fallback chain on purpose: it is
+                # free-limited to one reply every 45 seconds per IP, and on
+                # chapter 25 a handful of truncated cloudflare replies turned into
+                # 36 waits of fifteen seconds that ate most of the job's 45 minutes
+                # while covering 12 lines. The plain machine pass below is slower
+                # in quality but costs seconds, not minutes.
+                if self.provider == "gemini":
+                    log.warning("asking each of %d lines on its own", len(lines))
+                    self._recover_alone(chunk, result, texts)
+                    continue
             if translated is None:
                 # a plain machine translation beats leaving English in the bubble
                 try:

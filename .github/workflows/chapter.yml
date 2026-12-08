@@ -33,6 +33,10 @@ on:
         description: Translate provider (cloudflare, gemini, or none for a dry run)
         required: false
         default: "cloudflare"
+      probe_only:
+        description: Stop after the provider preflight (a few seconds, one call)
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -93,6 +97,7 @@ jobs:
         run: python scripts/preflight.py
 
       - name: Translate the chapter
+        if: ${{ inputs.probe_only != 'true' }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

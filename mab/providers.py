@@ -74,11 +74,18 @@ PROVIDERS: dict[str, Provider] = {
         ),
         model=_env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it"),
         key_env="TRANSLATE_API_KEY",
-        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
-        # gemma on Workers AI spends most of its output budget reasoning before
-        # it writes: 40 lines came back as an incomplete array, 20 came back clean
-        batch=20,
-        max_tokens=4096,
+        # Cloudflare allows 300 text-generation requests a minute for this model,
+        # so the 12 we used to send was our own brake, not theirs. 60 still sits
+        # five times inside their ceiling and no longer costs a chapter anything.
+        rpm=int(_env("TRANSLATE_RPM", "60") or 60),
+        # gemma on Workers AI spends most of its output budget reasoning before it
+        # writes. 40 lines came back as an incomplete array and 20 came back clean,
+        # and on chapter 25 a batch of 20 still hit the 4096 cap on 16 of 46 calls
+        # and answered with nothing: the reply was truncated mid-thought every time
+        # it ran long. Ten lines per request leaves the JSON room, and the cap
+        # itself is now 8192 so a long reasoning pass still finishes its array.
+        batch=10,
+        max_tokens=8192,
     ),
     "openai": Provider(
         name="openai",
