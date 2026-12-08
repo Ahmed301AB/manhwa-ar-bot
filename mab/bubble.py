@@ -116,8 +116,8 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     # reads only one, and anything outside the window can never be painted, so
     # the rest of the English would stay under the Arabic. The flood stays inside
     # the bubble outline, so a wider window cannot leak into a neighbour.
-    pad_x = max(12, int(0.45 * bw))
-    pad_y = max(12, int(0.55 * bh))
+    pad_x = max(12, int(0.20 * bw))
+    pad_y = max(12, int(0.30 * bh))
     win = (max(0, x0 - pad_x), max(0, y0 - pad_y), min(W, x1 + pad_x), min(H, y1 + pad_y))
 
     crop = img.crop(win)
@@ -166,8 +166,8 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # A shout bubble can hold three lines of lettering while OCR reads only
         # one, so the window has to reach the rest of the bubble or the leftover
         # English shows under the Arabic.
-        m = max(12, int(1.50 * bw_s))
-        my = max(12, int(2.60 * bh_s))
+        m = max(12, int(0.30 * bw_s))
+        my = max(12, int(0.45 * bh_s))
         clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
         local = np.zeros_like(reach)
         local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
@@ -175,8 +175,15 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             fill = np.zeros_like(reach)
             for r in range(clip[1], clip[3]):
                 cols = np.where(local[r])[0]
-                if len(cols):
+                if not len(cols):
+                    continue
+                if blk[1] <= r < blk[3]:
+                    # only across the rows the lettering itself sits on: a span
+                    # across every row of a sprawling light region painted a
+                    # white rectangle over the artwork around the bubble
                     fill[r, cols.min() : cols.max() + 1] = True
+                else:
+                    fill[r, cols] = True
             vals = arr[local]
             bright = vals[vals.mean(axis=1) > 205]
             base = bright if len(bright) > max(0.15 * len(vals), 12) else vals
@@ -299,7 +306,13 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     )
 
     mask = Image.fromarray(m)
-    solid = Image.new("RGB", (cw, ch), colour)
+    # Paint with the local shading, not a flat rectangle: a light ground or a
+    # shaded panel around a bubble was being flattened to pure white, which reads
+    # as a white hole with a hard edge even when no dark line was lost. A heavily
+    # blurred copy of the area keeps the light and shade, and a white bubble stays
+    # white because its own area is white.
+    soft = img.crop(win).filter(ImageFilter.GaussianBlur(max(6, min(cw, ch) // 10)))
+    solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.55)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
 
