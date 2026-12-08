@@ -345,12 +345,12 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
                 Image.fromarray((inside * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
             ) > 0
             grey_full = np.asarray(img.crop(win).convert("L")).astype(int)
-            keep = (grey_full < 120) & ~_dilate(inside_full, 2)
+            keep = (grey_full < 120) & ~inside_full
             m[keep] = 0
             # and the paint never leaves the bubble's own interior at all: a light
             # halo was landing on the art beside a bubble whose text box ran past
             # its outline
-            m[~_dilate(inside_full, 2)] = 0
+            m[~inside_full] = 0
     mask = Image.fromarray(m)
     # Paint with the local shading, not a flat rectangle: a light ground or a
     # shaded panel around a bubble was being flattened to pure white, which reads
