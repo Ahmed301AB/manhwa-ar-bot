@@ -413,7 +413,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("ink is not lettering, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if _is_sfx(blk.text, blk.y1 - blk.y0):
+            if _is_sfx(blk.text, blk.y1 - blk.y0) and not getattr(blk, "in_bubble", False):
                 rep.skipped_sfx += 1
                 log.info("leave as drawn (sound effect): %r", blk.text[:40])
                 continue
@@ -833,8 +833,26 @@ def _interior_blocks(img, cfg, painted, cur=None) -> list:
             now = int((cg[y0:y1, x0:x1] < 120).sum())
             if was > 40 and now < was * 0.25:
                 continue
-        cand.append((y0, x0, x1, y1, i))
-    cand.sort()
+        cand.append((y0, x0, x1, y1, lab, i + 1))
+    # a bubble whose white runs out into the page has no closed light region of
+    # its own, but its outline is still a closed curve in the ink: the area the
+    # ink encloses is the bubble, found without asking the light to be closed
+    dark = a < 120
+    holes = ndimage.binary_fill_holes(dark) & ~dark
+    hl, hn = ndimage.label(holes)
+    if hn:
+        hsz = ndimage.sum(holes, hl, index=np.arange(1, hn + 1))
+        for i, sl in enumerate(ndimage.find_objects(hl)):
+            if sl is None or hsz[i] < 3000 or hsz[i] > 260000:
+                continue
+            y0, y1 = sl[0].start, sl[0].stop
+            x0, x1 = sl[1].start, sl[1].stop
+            if (x1 - x0) < 60 or (y1 - y0) < 40:
+                continue
+            if hsz[i] / float((x1 - x0) * (y1 - y0)) < 0.40:
+                continue
+            cand.append((y0, x0, x1, y1, hl, i + 1))
+    cand.sort(key=lambda r: (r[0], r[1]))
     covered = np.zeros_like(ink)
     # only painted boxes are excluded, not every block the page pass emitted: a
     # block that was refused (a sound effect, a fold) keeps its ink, and the
@@ -844,13 +862,13 @@ def _interior_blocks(img, cfg, painted, cur=None) -> list:
     left = ink & ~covered
     found = []
     budget = 24
-    for (y0, x0, x1, y1, i) in cand:
+    for (y0, x0, x1, y1, rlab, rid) in cand:
         if budget <= 0:
             break
         m = 6
         ry0, ry1 = max(0, y0 - m), min(H, y1 + m)
         rx0, rx1 = max(0, x0 - m), min(W, x1 + m)
-        own = lab[ry0:ry1, rx0:rx1] == i + 1
+        own = rlab[ry0:ry1, rx0:rx1] == rid
         sub = left[ry0:ry1, rx0:rx1] & own
         if not sub.any():
             continue
@@ -889,6 +907,13 @@ def _interior_blocks(img, cfg, painted, cur=None) -> list:
                     log.info("interior candidate overlaps painted pixels, dropped: %r",
                              (blk.text or "")[:40])
                     continue
+                # a word on light ground, inside this bubble and not reaching
+                # its edge, is dialogue by construction: it may skip the
+                # sound-effect refusal, and nothing else may
+                if (blk.x0 >= x0 + 6 and blk.y0 >= y0 + 6
+                        and blk.x1 <= x1 - 6 and blk.y1 <= y1 - 6
+                        and float((a[blk.y0:blk.y1, blk.x0:blk.x1] > 232).mean()) >= 0.55):
+                    blk.in_bubble = True
                 found.append(blk)
     return found
 
