@@ -24,7 +24,10 @@ prompt = (
 def call(n: int) -> None:
     body = json.dumps({
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.35, "maxOutputTokens": 256},
+        # a reasoning model spends output tokens on thinking first, so a small
+        # cap comes back as a 200 with no text at all
+        "generationConfig": {"temperature": 0.35,
+                             "maxOutputTokens": int(os.environ.get("MAXTOK", "1024"))},
     }).encode()
     req = urllib.request.Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
