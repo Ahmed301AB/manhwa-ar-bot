@@ -725,11 +725,18 @@ class Translator:
             self._count_call(prov.model, "translate", r.status_code)
             if r.status_code == 200:
                 try:
-                    raw = r.json()["choices"][0]["message"]["content"]
+                    data = r.json()
+                    raw = data["choices"][0]["message"]["content"]
                 except (KeyError, IndexError, ValueError):
                     last = f"unexpected reply from {prov.name}"
                     log.warning("%s: unexpected reply shape", prov.name)
                     break
+                usage = data.get("usage") or {}
+                if usage:
+                    # what the spend is measured in: tokens now, neurons later
+                    log.info("%s usage: prompt %s completion %s total %s",
+                             prov.name, usage.get("prompt_tokens"),
+                             usage.get("completion_tokens"), usage.get("total_tokens"))
                 parsed = _parse_array(raw, len(texts))
                 if parsed:
                     return parsed
