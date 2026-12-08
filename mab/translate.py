@@ -245,7 +245,7 @@ class Translator:
     # Free-tier keys allow 20 requests per day per model. A model that answers
     # 429 with a per-day quota is dead until tomorrow, so it is never asked again
     # and the calls go to the models that still answer.
-    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3-flash-preview",
+    TEXT_MODELS = ("gemini-4-hydrogen", "gemini-flash-lite-latest", "gemini-3-flash-preview",
                    "gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-flash-latest")
 
     def _count_call(self, model: str, kind: str, status) -> None:
@@ -379,11 +379,22 @@ class Translator:
     def _mark_down(self, seconds: float = 120.0) -> None:
         self._down_until[self._provider] = time.time() + seconds
 
-    def _gemini(self, texts: list[str]) -> list[str]:
-        body = {
+    def _gemini_body(self, model: str, texts: list[str]) -> dict:
+        """The request for one model, with the parameters that model needs.
+
+        The Gemini 4 models think at "high" by default and spend the output
+        budget reasoning before they write anything: a small cap comes back as a
+        200 with no text at all, which reads like a refusal and is not one.
+        """
+        cfg = {"temperature": 0.35, "maxOutputTokens": 8192}
+        if model.startswith("gemini-4"):
+            cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+        return {
             "contents": [{"role": "user", "parts": [{"text": self.prompt_ctx + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
-            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 8192},
+            "generationConfig": cfg,
         }
+
+    def _gemini(self, texts: list[str]) -> list[str]:
         last = ""
         # a refused model is waited out, not written off: the whole chapter used
         # to lose its engine because one burst answer was read as a spent day
@@ -408,8 +419,8 @@ class Translator:
                         # the documented REST way to send a Gemini key; works for both
                         # standard keys and the newer auth keys that AI Studio issues
                         headers={"x-goog-api-key": self.cfg.gemini_api_key},
-                        json=body,
-                        timeout=90,
+                        json=self._gemini_body(model, texts),
+                        timeout=120,
                     )
                     self._count_call(model, "translate", r.status_code)
                     if r.status_code == 429:

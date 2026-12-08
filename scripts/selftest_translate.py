@@ -88,15 +88,15 @@ def main() -> int:
 
     # --- the gemini path, unchanged -----------------------------------------
     t = translator([Resp(429, BURST), Resp(200, GEMINI_OK)])
+    first = t._live_models()[0]          # whatever the chain tries first
     out = t._gemini(["hi"])
-    check("a burst 429 moves to the next model and still answers", out == ["مرحبا"])
+    check("a burst 429 moves to the next model and still answers", out == ["مرحبا"],
+          "first model was " + first)
     check("a burst 429 cools the model instead of retiring it",
-          t._cooling("gemini-flash-lite-latest") and not getattr(t, "_dead_models", set()))
-    check("a cooling model is skipped by the model list",
-          "gemini-flash-lite-latest" not in t._live_models())
-    t._cool_until[t._ckey("gemini-flash-lite-latest")] = time.time() - 1
-    check("a cooled model comes back when its time is up",
-          "gemini-flash-lite-latest" in t._live_models())
+          t._cooling(first) and not getattr(t, "_dead_models", set()))
+    check("a cooling model is skipped by the model list", first not in t._live_models())
+    t._cool_until[t._ckey(first)] = time.time() - 1
+    check("a cooled model comes back when its time is up", first in t._live_models())
 
     t2 = translator([Resp(429, DAY)])
     started = time.time()
