@@ -290,18 +290,6 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         if win[0] + cw > W - band:
             edge_zone[:, max(0, cw - (win[0] + cw - (W - band))) :] = True
         m[edge_zone & (base < 110)] = 0
-    mask = Image.fromarray(m)
-    solid = Image.new("RGB", (cw, ch), colour)
-    out = img.copy()
-    out.paste(solid, (win[0], win[1]), mask)
-
-    tb = (
-        win[0] + int(text_box_small[0] * scale) + 3,
-        win[1] + int(text_box_small[1] * scale) + 3,
-        win[0] + int(text_box_small[2] * scale) - 3,
-        win[1] + int(text_box_small[3] * scale) - 3,
-    )
-    tb = (max(0, tb[0]), max(0, tb[1]), min(W, max(tb[0] + 20, tb[2])), min(H, max(tb[1] + 14, tb[3])))
     # where the paint actually landed, in page coordinates: the ink check uses it
     # to tell a wanted erasure (inside a painted box) from damage (outside one)
     ys_p, xs_p = np.where(fill)
@@ -309,6 +297,25 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         win[0] + int(xs_p.min() * scale), win[1] + int(ys_p.min() * scale),
         win[0] + int((xs_p.max() + 1) * scale), win[1] + int((ys_p.max() + 1) * scale),
     )
+
+    mask = Image.fromarray(m)
+    solid = Image.new("RGB", (cw, ch), colour)
+    out = img.copy()
+    out.paste(solid, (win[0], win[1]), mask)
+
+    # The Arabic goes where the English was, with a little room around it, and it
+    # is clamped to what we actually painted. Laying it out across the whole
+    # flooded area put lines outside the bubble - over the art, or across the
+    # bubble above - whenever the flood had leaked through a gap in the outline
+    # into the page's white background.
+    px, py = int(0.18 * bw), int(0.26 * bh)
+    tb = (
+        max(paint[0], x0 - px),
+        max(paint[1], y0 - py),
+        min(paint[2], x1 + px),
+        min(paint[3], y1 + py),
+    )
+    tb = (max(0, tb[0]), max(0, tb[1]), min(W, max(tb[0] + 20, tb[2])), min(H, max(tb[1] + 14, tb[3])))
     return out, tb, colour, paint
 
 
