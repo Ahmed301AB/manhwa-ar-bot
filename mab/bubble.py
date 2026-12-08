@@ -333,24 +333,30 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         win[0] + int((xs_p.max() + 1) * scale), win[1] + int((ys_p.max() + 1) * scale),
     )
 
+    grey_full = np.asarray(img.crop(win).convert("L")).astype(int)
+    # The lettering is always close to the text block. Dark ink further out is the
+    # artist's: a bubble border, a panel line, a drawing. The blur, the max-filter
+    # core and the dark-pixel sweep all reached across those, so bubbles came out
+    # with their borders eaten and the art around them gone. Paint only where the
+    # block's own neighbourhood is, and never over dark ink outside it.
+    zx = max(10, int(0.10 * bw))
+    zy = max(10, int(0.14 * bh))
+    zone = np.zeros((ch, cw), bool)
+    zone[
+        max(0, int((y0 - zy - win[1]) / scale)) : min(ch, int((y1 + zy - win[1]) / scale)),
+        max(0, int((x0 - zx - win[0]) / scale)) : min(cw, int((x1 + zx - win[0]) / scale)),
+    ] = True
     if use_reach:
-        # The bubble's own outline is dark ink just outside its interior, and the
-        # blur, the max-filter core and the dark-pixel sweep all reached across it:
-        # bubbles came out with their borders eaten and the art around them gone.
         # Everything inside the light region is fair game (that is the lettering's
-        # own hole); dark ink outside it is the artist's and is never painted.
+        # own hole); a dark island inside a leaked region is not - that is the
+        # bubble's border, and painting it makes the border disappear.
         inside = ~_outside(local)
         if inside.sum() >= 0.30 * max(1, local.sum()):
             inside_full = np.asarray(
                 Image.fromarray((inside * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
             ) > 0
-            grey_full = np.asarray(img.crop(win).convert("L")).astype(int)
-            keep = (grey_full < 120) & ~inside_full
-            m[keep] = 0
-            # and the paint never leaves the bubble's own interior at all: a light
-            # halo was landing on the art beside a bubble whose text box ran past
-            # its outline
             m[~inside_full] = 0
+    m[(grey_full < 150) & ~zone] = 0
     mask = Image.fromarray(m)
     # Paint with the local shading, not a flat rectangle: a light ground or a
     # shaded panel around a bubble was being flattened to pure white, which reads
