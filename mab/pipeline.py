@@ -524,6 +524,18 @@ def _clip_to_bubble(box, regions, frac=0.06):
     return box
 
 
+def _region_of(box, regions):
+    """The bubble rectangle whose centre holds this box, or None."""
+    if not regions:
+        return None
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    for r in regions:
+        if r[0] <= cx <= r[2] and r[1] <= cy <= r[3]:
+            return r
+    return None
+
+
 def _overlaps_painted(box, painted, frac=0.4):
     """True when this box mostly covers a line already lettered.
 
@@ -690,7 +702,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     for blk, ar, box, colour in jobs:
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         box = _clip_to_bubble(box, bubbles)
-        if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour,
+                              region=_region_of(box, bubbles)):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
@@ -1595,7 +1608,8 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
             painted.append((mx0, my0, mx1, my1))
         log.info("draw p%d %r -> %r (found in the bubble)", number, en[:60], ar[:90])
         box = _clip_to_bubble(box, regions)
-        if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour,
+                              region=_region_of(box, regions)):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")

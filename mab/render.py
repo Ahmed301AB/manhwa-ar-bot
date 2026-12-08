@@ -88,6 +88,10 @@ def sanitize(text: str) -> str:
     # them here keeps the page in proper MSA without another model round
     for wrong, right in _SPELLING:
         cleaned = re.sub(r"(?<![\u0621-\u064A])" + wrong + r"(?![\u0621-\u064A])", right, cleaned)
+    # a translation that stops on a comma and then a full stop ("لذا أخبرنا، .")
+    # dropped its last word: the reader gets a sentence that dies mid-air, so the
+    # orphan punctuation goes
+    cleaned = re.sub(r"[\u060C,]\s*[.!?\u061F\u2026]*\s*$", "", cleaned).strip()
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 _SPELLING = [
@@ -264,12 +268,32 @@ def fits_readably(text: str, font_path: str, box: tuple[int, int, int, int], min
     return fit(scratch, sanitize(text), font_path, w, h, min_size=min_size) is not None
 
 
+def _chord(region, y: float) -> int:
+    """Widest line that stays inside the ellipse inscribed in `region` at height y.
+
+    A bubble's bounding rectangle is wider than the bubble everywhere except its
+    waist, so a line fitted to the rectangle runs out through the ring on the
+    first and last lines. The ellipse's chord at each line's own y is the width
+    that actually fits.
+    """
+    rx0, ry0, rx1, ry1 = region
+    a = (rx1 - rx0) / 2.0
+    b = (ry1 - ry0) / 2.0
+    if a <= 0 or b <= 0:
+        return 0
+    t = 1.0 - ((y - (ry0 + ry1) / 2.0) / b) ** 2
+    if t <= 0:
+        return 0
+    return int(2 * a * (t ** 0.5) * 0.94)
+
+
 def draw_arabic(
     img,
     box: tuple[int, int, int, int],
     text: str,
     font_path: str,
     bg: tuple[int, int, int],
+    region: tuple[int, int, int, int] | None = None,
 ) -> bool:
     """Draw `text` centred inside `box`. False when it could not be made to fit."""
     x0, y0, x1, y1 = box
@@ -289,6 +313,27 @@ def draw_arabic(
             fitted = fit(draw, " ".join(words) + " \u2026", font_path, box_w, box_h, min_size=6)
         if fitted is None:
             return False
+    if region:
+        squeeze = 1.0
+        while True:
+            font, lines, need_h = fitted
+            top = y0 + max(0, (box_h - need_h) // 2)
+            over = False
+            for i, ln in enumerate(lines):
+                ymid = top + (i + 0.5) * font.size * LINE_SPACING
+                if _measure(draw, ln, font) > _chord(region, ymid):
+                    over = True
+                    break
+            if not over:
+                break
+            squeeze -= 0.06
+            if squeeze < 0.55:
+                break
+            smaller = fit(draw, text, font_path, max(20, int(box_w * squeeze)),
+                          box_h, min_size=6)
+            if smaller is None:
+                break
+            fitted = smaller
     font, lines, need_h = fitted
     y = y0 + max(0, (box_h - need_h) // 2)
     for line in lines:
