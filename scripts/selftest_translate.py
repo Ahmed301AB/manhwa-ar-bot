@@ -149,6 +149,35 @@ def main() -> int:
     check("every page gets its own lines back in order",
           all(results[k] == ["ar:%d-%d" % (k, i) for i in range(10)] for k in range(4)))
 
+    # --- the sends overlap instead of queueing ------------------------------
+    # Chapter 25 lost its whole forty-five minutes to thirty calls of about
+    # seventy seconds each, run one after another by a single sender thread.
+    # With four senders the same eight calls must take about two rounds.
+    slow_sent: list[int] = []
+
+    def slow_send(items):
+        slow_sent.append(len(items))
+        time.sleep(0.4)
+        return ["ar:" + str(i["line"]) for i in items]
+
+    co2 = _Coalescer(slow_send, window=0.2, max_items=10, parallel=4)
+    res2: dict[int, list] = {}
+
+    def worker2(k: int) -> None:
+        res2[k] = co2.ask([{"line": "%d-%d" % (k, i)} for i in range(10)])
+
+    t_start = time.time()
+    threads = [threading.Thread(target=worker2, args=(k,)) for k in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    elapsed = time.time() - t_start
+    check("eight pages ask in four parallel calls", len(slow_sent) == 8, str(slow_sent))
+    check("their waits overlap instead of stacking", elapsed < 2.0, "%.2fs" % elapsed)
+    check("every parallel page still gets its own lines",
+          all(res2[k] == ["ar:%d-%d" % (k, i) for i in range(10)] for k in range(8)))
+
     # --- a provider added by environment alone ------------------------------
     os.environ.update({
         "TRANSLATE_RPM": "0",

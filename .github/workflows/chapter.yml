@@ -120,6 +120,10 @@ jobs:
           GEMINI_MODEL: gemma-4-31b-it
           # six pages in flight so one page's model wait overlaps another page's
           # tesseract run instead of queueing behind it
+          # four model calls in flight: one sender thread made every call in the
+          # chapter wait for the one before it, which is where chapter 25's
+          # forty-five minutes went
+          TRANSLATE_PARALLEL: "4"
           PAGE_WORKERS: "6"
           PAGE_WINDOW: "12"
           MAX_PAGES: "60"

@@ -131,21 +131,28 @@ class _Coalescer:
     turns four calls into one without changing any page's own work.
     """
 
-    def __init__(self, send, window: float = 2.0, max_items: int = 40):
+    def __init__(self, send, window: float = 2.0, max_items: int = 40,
+                 parallel: int = 1):
         self.send = send
         self.window = window
         self.max_items = max_items
+        # One sender thread made every call in the chapter wait behind the one
+        # before it: on chapter 25 the calls averaged 74 seconds and thirty of
+        # them ran back to back, which is the whole forty-five minute budget
+        # spent queueing. A few senders in parallel is the same number of calls
+        # with the waits overlapping instead of stacking.
+        self.parallel = max(1, int(parallel))
         self.lock = threading.Lock()
         self.queue: list[_Job] = []
-        self.thread = None
+        self.workers = 0
 
     def ask(self, payload, timeout: float = 300.0):
         job = _Job(payload)
         with self.lock:
             self.queue.append(job)
-            if self.thread is None:
-                self.thread = threading.Thread(target=self._loop, name="coalesce", daemon=True)
-                self.thread.start()
+            if self.workers < self.parallel:
+                self.workers += 1
+                threading.Thread(target=self._loop, name="coalesce", daemon=True).start()
         if not job.event.wait(timeout):
             raise RuntimeError("the model never answered")
         if job.err is not None:
@@ -156,7 +163,7 @@ class _Coalescer:
         while True:
             with self.lock:
                 if not self.queue:
-                    self.thread = None
+                    self.workers -= 1
                     return
             time.sleep(self.window)  # let the pages in flight arrive
             with self.lock:
@@ -678,6 +685,7 @@ class Translator:
                 window=window,
                 max_items=int(os.environ.get("TRANSLATE_BATCH", "0")
                               or getattr(self._spec, "batch", 40) or 40),
+                parallel=int(os.environ.get("TRANSLATE_PARALLEL", "4") or 4),
             )
         return co.ask(payload)
 
@@ -895,8 +903,12 @@ class Translator:
             else:
                 todo.append((i, t))
 
-        for start in range(0, len(todo), 40):
-            chunk = todo[start : start + 20]
+        # one request never carries more lines than the provider is known to
+        # answer inside its output cap: cloudflare truncated every reply that ran
+        # long, and a truncated reply is a page with no Arabic on it
+        step = max(1, min(20, int(getattr(self._spec, "batch", 20) or 20)))
+        for start in range(0, len(todo), step):
+            chunk = todo[start : start + step]
             lines = [t for _, t in chunk]
             # keep each request small
             while sum(len(x) for x in lines) > MAX_CHARS and len(lines) > 1:
