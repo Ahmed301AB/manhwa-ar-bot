@@ -180,62 +180,6 @@ def _drop_credit_strips(img, blocks):
     return kept, skipped
 
 
-def _grow_to_line(img, blk):
-    """Grow a text box along its own baseline, over the rest of the line.
-
-    The OCR box sometimes hugs the words it read and stops mid-line: the bubble
-    holding "ONE MORE!" was read as one block, the paint followed the box, and
-    "ONE" stayed on the page in English. The ink of a line is one run of dark
-    pixels at one height, so take the dark components that touch the block's own
-    box inside its own band of rows and grow the box sideways to their extent.
-    Nothing vertical: a second line belongs to another block, and growing into it
-    would take a neighbour's lettering. Only the box moves here; every refusal in
-    cover() (not in a bubble, dark structure reaching past the zone) still
-    decides whether anything is painted at all.
-    """
-    if ndimage is None:
-        return blk
-    a = np.asarray(img.convert("L")).astype(np.int16)
-    H, W = a.shape
-    x0, y0, x1, y1 = blk.box
-    bw, bh = max(1, x1 - x0), max(1, y1 - y0)
-    # the block's own band of rows, a little room for ascenders and descenders
-    band_y0 = max(0, y0 - int(0.15 * bh))
-    band_y1 = min(H, y1 + int(0.15 * bh))
-    wx0, wx1 = max(0, x0 - int(1.0 * bw)), min(W, x1 + int(1.0 * bw))
-    dark = a[band_y0:band_y1, wx0:wx1] < 120
-    if not dark.any():
-        return blk
-    lab, _ = ndimage.label(dark)
-    ids = np.unique(
-        lab[
-            max(0, y0 - band_y0 - 2) : min(band_y1 - band_y0, y1 - band_y0 + 2),
-            max(0, x0 - wx0 - 2) : min(wx1 - wx0, x1 - wx0 + 2),
-        ]
-    )
-    ids = ids[ids > 0]
-    if len(ids) == 0:
-        return blk
-    ys, xs = np.where(np.isin(lab, ids))
-    # the ink that continues the line has to be about the height of the letters
-    # already read: a taller shape crossing the same rows is a stroke of the
-    # drawing, and growing over it would paint the art
-    if (int(ys.max()) - int(ys.min()) + 1) > max(24, int(1.1 * bh)):
-        return blk
-    nx0, nx1 = wx0 + int(xs.min()), wx0 + int(xs.max()) + 1
-    gx0 = min(x0, max(nx0, x0 - int(1.0 * bw)))
-    gx1 = max(x1, min(nx1, x1 + int(1.0 * bw)))
-    if (gx0, gx1) == (x0, x1):
-        return blk
-    # the grown strip has to sit on light ground: lettering does, a stroke of the
-    # drawing crossing the same rows does not
-    strip = a[y0:y1, gx0:gx1]
-    if strip.size and float((strip > 200).mean()) < 0.80:
-        return blk
-    return ocr.Block(lines=blk.lines, x0=gx0, y0=y0, x1=gx1, y1=y1,
-                     conf=blk.conf, words=blk.words)
-
-
 def _safe_name(text: str) -> str:
     text = re.sub(r"[^\w\u0600-\u06FF \-]+", "", text).strip()
     return (text or "chapter")[:60].replace(" ", "_")
@@ -499,10 +443,6 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             rep.skipped_no_bubble += 1
             log.info("too small to letter legibly, left as drawn: %r", (blk.text or "")[:40])
             continue
-        # the box the OCR read can stop mid-line; grow it sideways over the rest
-        # of the same line's ink before anything is painted, so the English that
-        # sits past the box does not stay on the page under the Arabic
-        blk = _grow_to_line(orig if orig is not None else img, blk)
         covered = bubble.cover(img, blk, strict=True)
         if covered is None:
             # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
