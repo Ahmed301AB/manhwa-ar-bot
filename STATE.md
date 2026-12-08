@@ -1,0 +1,78 @@
+# State of the lettering pipeline, 8 December 2026
+
+A short note for whoever picks this up next. It records what was changed, what
+was measured, and where the pipeline currently stops. It is not a guide; the
+README is.
+
+## How a chapter actually runs
+
+Render only listens and dispatches. The lettering itself runs in GitHub Actions
+(`.github/workflows/chapter.yml`) on `main`, so **pushing to main is the deploy**.
+A run is dispatched with `chat_id: "0"` for a build that sends nothing to anyone.
+
+## Where it stops today
+
+Inside the 45-minute job cap the pipeline letters **18 to 23 of a chapter's 30
+pages** and is then cancelled, so no PDF is built. That is not a lettering
+problem: the same pipeline, with no model in the loop, letters all 30 pages in
+about five minutes. The model is essentially the entire clock.
+
+The cause is model supply on the free tier. Probed live at 21:42 on 8 December:
+
+| model | answer |
+|---|---|
+| gemma-4-31b-it | 200, but refuses roughly half the calls with "high demand" 503 |
+| gemini-flash-lite-latest | 429, day allowance spent |
+| gemini-3-flash-preview | 429, day allowance spent |
+| gemini-flash-latest | 429, day allowance spent |
+| gemini-2.5-flash | 404, retired by Google |
+
+So one free model carries the whole chapter, and it is not reliable enough to do
+it in the time allowed. The fallbacks are not engines to lean on either:
+Pollinations answers 402 "one reply every 45 seconds per IP", and the unquotaed
+Google web translate path lettered only 58 of 340 bubbles in a full test run.
+
+## What changed on 8 December
+
+- Pages are lettered concurrently (`PAGE_WORKERS`, default 6 in the workflow).
+- Pages that ask the model at the same moment share one call (`_Coalescer`).
+- A 429 is a wait, not a death sentence: the model cools down and comes back; a
+  404 retires the name for good.
+- The engine-wide give-up expires after two minutes instead of lasting the chapter.
+- A dead batch is re-asked whole once before any line is asked on its own.
+- The translation cache is restored between runs (`actions/cache`), so a re-run
+  of the same chapter costs almost nothing.
+- The ship gate counts a line with no Arabic **whatever engine answered**. Before
+  this, only the Gemini path fed the gate, so a different provider could ship a
+  mostly-English chapter.
+
+## Knobs
+
+| variable | default | what it does |
+|---|---|---|
+| `PAGE_WORKERS` | 6 in the workflow | pages in flight at once |
+| `PAGE_WINDOW` | 12 | pages queued before one is written out |
+| `TRANSLATE_RPM` | 12 | model calls a minute across all pages; 0 turns pacing off |
+| `TRANSLATE_COALESCE` | 2 | seconds to wait so pages can share one call; 0 turns it off |
+| `TRANSLATE_BATCH` | 40 | most lines in one shared call |
+| `TRANSLATE_429_BUDGET` | 180 | seconds a single call may spend waiting out refusals |
+| `TRANSLATE_503_RETRIES` | 2 | retries of the same model when no other model is live |
+| `GEMINI_MODEL` | gemma-4-31b-it | the last model in the chain |
+
+## Checking it without spending anything
+
+    python scripts/selftest_translate.py
+
+Fakes every model response: covers the burst 429, the spent day, the retired
+model, the pacing budget and the shared-call ordering. No network, no key.
+
+For the pipeline itself, `TRANSLATE_PROVIDER=none` builds a real PDF from real
+page images without a single model call; that is the way to check OCR, drawing,
+slicing and the PDF path offline.
+
+## What would fix the wall
+
+A paid Gemini key. A chapter is roughly two cents at list price, and paid traffic
+is served before free traffic, so it removes both the daily cliff and the "high
+demand" refusals. A second free key from another account doubles the pool but
+leaves both keys on the same unreliable tier.
