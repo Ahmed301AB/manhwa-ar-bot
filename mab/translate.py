@@ -253,6 +253,10 @@ class Translator:
             except Exception as exc:                     # network: try the next model
                 log.warning("gemini read %s: %s", model, exc)
                 continue
+            if r.status_code != 200:
+                # a silent 404 here means the model read never happens and a
+                # line OCR lost stays in English, so say what google answered
+                log.warning("gemini read %s: HTTP %s %s", model, r.status_code, r.text[:160])
             if r.status_code == 200:
                 try:
                     raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
