@@ -86,12 +86,15 @@ _ONE_WORD_LINES = {
 }
 
 
+_INTERJECTIONS = {"ow", "ah", "oh", "no", "hi", "eh", "ouch", "ugh", "aw", "huh"}
+
 _SHORT_LINES = {
     "you": "أنت", "yes": "نعم", "no": "لا", "why": "لماذا", "what": "ماذا",
     "who": "من", "how": "كيف", "stop": "توقف", "wait": "انتظر", "run": "اهرب",
     "now": "الآن", "help": "ساعدني", "die": "مُت", "sir": "سيدي",
     "god": "يا إلهي", "damn": "اللعنة", "huh": "هاه؟", "oh": "أوه",
     "ah": "آه", "go": "اذهب", "hey": "مهلاً", "out": "اخرج",
+    "ow": "آخ", "ouch": "آخ", "ugh": "أخ", "eh": "إيه", "hi": "مرحبًا",
 }
 
 
@@ -113,6 +116,10 @@ def _is_sfx(text: str, height: int = 0) -> bool:
     long_words = [w for w in re.findall(r"[A-Za-z]+", t) if len(w) >= 3]
     if len(long_words) >= 3 and len(letters) >= 15:
         return False  # a real line of dialogue, whatever noise it carries
+    # "OW~" in a bubble is the character saying it: a two-letter word that is a
+    # real interjection is dialogue, whatever the stroke after it looks like
+    if re.sub(r"[^a-z]", "", t.lower()) in _INTERJECTIONS:
+        return False
     # "NO!" and "HUH?" are dialogue: keep them, only bare scraps are left alone
     if len(letters) <= 2 and not t.endswith(("!", "?", "...")):
         return True
