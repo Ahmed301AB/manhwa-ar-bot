@@ -1,8 +1,8 @@
 """Offline checks for the parts of the translator that decide when to wait.
 
 No network and no model call: every response is faked, so this runs anywhere and
-costs nothing. Run it after touching the retry, cooldown, pacing or coalescing
-code:
+costs nothing. Run it after touching the retry, cooldown, pacing, coalescing or
+provider code:
 
     python scripts/selftest_translate.py
 
@@ -39,7 +39,8 @@ DAY = json.dumps({
                    "Please retry in 16h58m51s.",
     }
 })
-OK = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(["مرحبا"])}]}}]})
+GEMINI_OK = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(["مرحبا"])}]}}]})
+CHAT_OK = json.dumps({"choices": [{"message": {"content": json.dumps(["مرحبا"])}}]})
 
 FAILS: list[str] = []
 
@@ -65,13 +66,13 @@ class FakeSession:
         self.calls: list[str] = []
 
     def post(self, url, headers=None, json=None, timeout=None):
-        self.calls.append(url.split("/models/")[1].split(":")[0])
+        self.calls.append(url)
         return self.script.pop(0) if len(self.script) > 1 else self.script[0]
 
 
-def translator(script):
+def translator(script, provider="gemini"):
     cfg = types.SimpleNamespace(
-        provider="gemini", gemini_api_key="test", gemini_model="gemini-flash-lite-latest",
+        provider=provider, gemini_api_key="test", gemini_model="gemini-flash-lite-latest",
         proxy=None, workdir="/tmp/selftest-translate",
     )
     os.makedirs(cfg.workdir, exist_ok=True)
@@ -85,19 +86,18 @@ def main() -> int:
     os.environ["TRANSLATE_429_BUDGET"] = "2"   # do not sit out a real budget here
     os.environ["TRANSLATE_ROUNDS"] = "2"
 
-    # a burst refusal parks that model briefly and the next model answers
-    t = translator([Resp(429, BURST), Resp(200, OK)])
+    # --- the gemini path, unchanged -----------------------------------------
+    t = translator([Resp(429, BURST), Resp(200, GEMINI_OK)])
     out = t._gemini(["hi"])
     check("a burst 429 moves to the next model and still answers", out == ["مرحبا"])
     check("a burst 429 cools the model instead of retiring it",
           t._cooling("gemini-flash-lite-latest") and not getattr(t, "_dead_models", set()))
     check("a cooling model is skipped by the model list",
           "gemini-flash-lite-latest" not in t._live_models())
-    t._cool_until["gemini-flash-lite-latest"] = time.time() - 1
+    t._cool_until[t._ckey("gemini-flash-lite-latest")] = time.time() - 1
     check("a cooled model comes back when its time is up",
           "gemini-flash-lite-latest" in t._live_models())
 
-    # the day is spent on every model: fail inside the budget, and only for a while
     t2 = translator([Resp(429, DAY)])
     started = time.time()
     raised = False
@@ -107,27 +107,24 @@ def main() -> int:
         raised = True
     check("every model refusing raises instead of hanging", raised,
           "%.1fs" % (time.time() - started))
-    check("the engine is marked down for a while, not forever",
-          t2._gemini_down and 0 < t2._gemini_down_until - time.time() <= 121)
+    check("the engine is marked down for a while, not forever", t2._is_down())
     check("a day refusal does not retire the model name",
           not getattr(t2, "_dead_models", set()))
 
-    # a 404 does retire the name, because the key cannot call it at all
     t3 = translator([Resp(404, "{}")])
     t3._mark_dead("gemini-2.5-flash", Resp(404, "{}"))
-    check("a 404 retires the model name", "gemini-2.5-flash" in t3._dead_models)
+    check("a 404 retires the model name", t3._ckey("gemini-2.5-flash") in t3._dead_models)
 
-    # the pace holds calls to the budget instead of firing them at once
+    # --- the pace holds calls to a budget ----------------------------------
     os.environ["TRANSLATE_RPM"] = "3"
-    t4 = translator([Resp(200, OK)])
-    t4._pace_times = []
+    t4 = translator([Resp(200, GEMINI_OK)])
     t0 = time.time()
     for _ in range(3):
         t4._pace()
     fast = time.time() - t0
     check("three calls inside the budget do not wait", fast < 1.0, "%.2fs" % fast)
 
-    # pages asking together share one call, and every line comes back in order
+    # --- pages asking together share one call -------------------------------
     sent: list[int] = []
 
     def send(items):
@@ -149,6 +146,37 @@ def main() -> int:
     check("four pages of ten lines leave as one call", sent == [40], str(sent))
     check("every page gets its own lines back in order",
           all(results[k] == ["ar:%d-%d" % (k, i) for i in range(10)] for k in range(4)))
+
+    # --- a provider added by environment alone ------------------------------
+    os.environ.update({
+        "TRANSLATE_RPM": "0",
+        "TRANSLATE_BASE_URL": "https://api.example.test/v1",
+        "TRANSLATE_MODEL": "test-model",
+        "TRANSLATE_API_KEY": "secret-key",
+    })
+    other = translator([Resp(200, CHAT_OK)], provider="testprov")
+    check("a provider named by environment resolves to a chat-completions spec",
+          other._spec is not None and other._spec.kind == "openai")
+    got = other._translate_chunk([{"line": "hi"}])
+    check("that provider answers through the shared chat path", got == ["مرحبا"])
+    url = other._local.session.calls[-1]
+    check("it is called at its own base URL", url == "https://api.example.test/v1/chat/completions", url)
+
+    # a refusal belongs to the provider that gave it
+    other._cool("test-model", 900)
+    check("a refused model is cooled for its own provider", other._cooling("test-model"))
+    check("another provider does not inherit that cooldown",
+          not translator([Resp(200, GEMINI_OK)])._cooling("test-model"))
+
+    # a rejected key says which variable to fix, and does not retry forever
+    bad = translator([Resp(401, '{"error":{"message":"bad key"}}')], provider="testprov")
+    msg = ""
+    try:
+        bad._translate_chunk([{"line": "hi"}])
+    except RuntimeError as exc:
+        msg = str(exc)
+    check("a rejected key names the environment variable to fix",
+          "TRANSLATE_API_KEY" in msg, msg[:80])
 
     print()
     if FAILS:

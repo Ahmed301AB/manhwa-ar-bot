@@ -14,6 +14,8 @@ from pathlib import Path
 
 import requests
 
+from .providers import Provider, resolve
+
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
 _LATIN_WORD = re.compile(r"[A-Za-z]{3,}")
 
@@ -207,11 +209,16 @@ class Translator:
         # requests.Session is not meant to be shared across threads
         self._local = threading.local()
         self._cache_lock = threading.Lock()
+        # which service answers, and what it needs. None means a built-in
+        # engine (pollinations, google_free, none) that has its own code path.
+        self._provider = (cfg.provider or "gemini").strip().lower()
+        self._spec = resolve(self._provider)
         # model calls are paced and a refused model cools down instead of dying:
-        # four pages asking in the same second is a burst, not a spent day
-        self._pace_times: list[float] = []
+        # four pages asking in the same second is a burst, not a spent day. Both
+        # are keyed by provider, because one service's refusal is not another's.
+        self._pace_times: dict[str, list[float]] = {}
         self._cool_until: dict[str, float] = {}
-        self._gemini_down_until = 0.0
+        self._down_until: dict[str, float] = {}
         self.session = requests.Session()
         if cfg.proxy:
             self.session.proxies.update({"http": cfg.proxy, "https": cfg.proxy})
@@ -250,7 +257,7 @@ class Translator:
             calls["ok"] += 1
         key = f"{model}:{kind}:{status}"
         calls["by_model"][key] = calls["by_model"].get(key, 0) + 1
-        log.info("gemini call #%d %s %s -> HTTP %s", calls["total"], kind, model, status)
+        log.info("%s call #%d %s %s -> HTTP %s", self._provider, calls["total"], kind, model, status)
 
     @staticmethod
     def _retry_delay(r) -> int:
@@ -292,9 +299,10 @@ class Translator:
         if dead is None:
             dead = self._dead_models = set()
         if r.status_code == 404:
-            if model not in dead:
-                log.warning("gemini %s does not exist for this key (HTTP 404), not asked again", model)
-            dead.add(model)
+            if self._ckey(model) not in dead:
+                log.warning("%s %s does not exist for this key (HTTP 404), not asked again",
+                            self._provider, model)
+            dead.add(self._ckey(model))
             return True
         return False
 
@@ -312,50 +320,64 @@ class Translator:
         dead = getattr(self, "_dead_models", set())
         out: list = []
         for name in tuple(self.TEXT_MODELS) + tuple(extra) + (self.cfg.gemini_model,):
-            if name and name not in out and name not in dead and not self._cooling(name):
+            if name and name not in out and self._ckey(name) not in dead and not self._cooling(name):
                 out.append(name)
         return out
 
     # ------------------------------------------------------------------ pacing
     _PACE_LOCK = threading.Lock()
 
-    def _pace(self) -> None:
+    def _pace(self, rpm: int | None = None) -> None:
         """Hold every page thread to one shared requests-per-minute budget.
 
-        The free tier counts requests per minute per model. Four pages asking at
-        the same instant is a burst that no single page would make, and the
-        burst is what came back 429 three seconds into a run that had just been
-        answered three times. The budget is global, so concurrency still buys
-        wall-clock time without spending the minute's allowance at once.
+        The budget belongs to the provider: a free service's limit is its own,
+        and a second provider must not inherit it. Four pages asking at the same
+        instant is a burst no single page would make, and the burst is what came
+        back 429 three seconds into a run that had just been answered three times.
         """
-        rpm = int(os.environ.get("TRANSLATE_RPM", "12") or 12)
+        if rpm is None:
+            rpm = int(os.environ.get("TRANSLATE_RPM", str(getattr(self._spec, "rpm", 12))) or 12)
         if rpm <= 0:
             return
         window = 60.0
+        times = self._pace_times.setdefault(self._provider, [])
         with Translator._PACE_LOCK:
             for _ in range(2):
                 now = time.time()
-                while self._pace_times and now - self._pace_times[0] > window:
-                    self._pace_times.pop(0)
-                if len(self._pace_times) < rpm:
+                while times and now - times[0] > window:
+                    times.pop(0)
+                if len(times) < rpm:
                     break
-                wait = window - (now - self._pace_times[0]) + 0.2
-                log.info("pacing: %d calls inside the last minute, waiting %.1fs",
-                         len(self._pace_times), max(wait, 0.2))
+                wait = window - (now - times[0]) + 0.2
+                log.info("%s pacing: %d calls inside the last minute, waiting %.1fs",
+                         self._provider, len(times), max(wait, 0.2))
                 time.sleep(max(wait, 0.2))
-            self._pace_times.append(time.time())
+            times.append(time.time())
+
+    def _ckey(self, model: str) -> str:
+        """A model name that carries the provider it belongs to."""
+        return f"{self._provider}:{model}"
 
     def _cool(self, model: str, seconds: float) -> None:
+        key = self._ckey(model)
         until = time.time() + max(5.0, float(seconds))
-        self._cool_until[model] = max(self._cool_until.get(model, 0.0), until)
+        self._cool_until[key] = max(self._cool_until.get(key, 0.0), until)
 
     def _cooling(self, model: str) -> bool:
-        return self._cool_until.get(model, 0.0) > time.time()
+        return self._cool_until.get(self._ckey(model), 0.0) > time.time()
 
     def _soonest_cooldown(self) -> float:
         now = time.time()
-        left = [v - now for v in self._cool_until.values() if v > now]
+        prefix = self._provider + ":"
+        left = [v - now for k, v in self._cool_until.items() if k.startswith(prefix) and v > now]
         return min(left) if left else 0.0
+
+    def _is_down(self) -> bool:
+        """True while this provider is in its short give-up window."""
+        return time.time() < self._down_until.get(self._provider, 0.0)
+
+    def _mark_down(self, seconds: float = 120.0) -> None:
+        self._down_until[self._provider] = time.time() + seconds
 
     def _gemini(self, texts: list[str]) -> list[str]:
         body = {
@@ -457,8 +479,7 @@ class Translator:
             time.sleep(4)
         # out of budget: stop paying the model walk on every batch of the chapter
         # for two minutes, then let a later page try the engine again
-        self._gemini_down = True
-        self._gemini_down_until = time.time() + 120
+        self._mark_down(120)
         raise RuntimeError(f"Gemini kept failing: {last}")
 
     READ_PROMPT = (
@@ -648,7 +669,93 @@ class Translator:
             )
         return co.ask(payload)
 
+    def _chat(self, texts: list[str], prov: Provider) -> list[str]:
+        """One OpenAI-compatible request, with the same waits the Gemini path gets.
+
+        Every free service worth adding speaks this shape, so the seam is here:
+        the base URL, the key's environment variable, the model and the rate
+        limit all come from the provider entry, and nothing about the pipeline
+        changes when one is added.
+        """
+        url = prov.base_url.rstrip("/") + "/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if prov.key:
+            headers["Authorization"] = f"Bearer {prov.key}"
+        headers.update(prov.headers or {})
+        body = {
+            "model": prov.model,
+            "temperature": 0.35,
+            "messages": [
+                {"role": "system", "content": self.prompt_ctx},
+                {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+            ],
+        }
+        budget = float(os.environ.get("TRANSLATE_429_BUDGET", "180") or 180)
+        deadline = time.time() + budget
+        max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "2"))
+        tries = 0
+        last = ""
+        while True:
+            if self._cooling(prov.model):
+                left = deadline - time.time()
+                if left <= 1:
+                    break
+                nap = max(1.0, min(self._soonest_cooldown() + 1.0, left, 60.0))
+                log.info("%s is cooling down, waiting %.0fs", prov.name, nap)
+                time.sleep(nap)
+                continue
+            self._pace(prov.rpm)
+            r = self._sess.post(url, headers=headers, json=body, timeout=120)
+            self._count_call(prov.model, "translate", r.status_code)
+            if r.status_code == 200:
+                try:
+                    raw = r.json()["choices"][0]["message"]["content"]
+                except (KeyError, IndexError, ValueError):
+                    last = f"unexpected reply from {prov.name}"
+                    log.warning("%s: unexpected reply shape", prov.name)
+                    break
+                parsed = _parse_array(raw, len(texts))
+                if parsed:
+                    return parsed
+                last = f"{prov.name} did not return a usable JSON array"
+                log.warning("%s: no usable JSON array", prov.name)
+                break
+            if r.status_code in (401, 403):
+                raise RuntimeError(
+                    f"{prov.name} rejected the API key (HTTP {r.status_code}). "
+                    f"Check {prov.key_env or 'the key'}."
+                )
+            if r.status_code == 429:
+                delay = self._retry_delay(r)
+                cool = max(delay, 20)
+                log.warning(
+                    "%s 429 (asks for %ss, cooling %ss): %s",
+                    prov.name, delay, int(cool), " ".join((r.text or "").split())[:200],
+                )
+                self._cool(prov.model, cool)
+                if time.time() >= deadline:
+                    break
+                continue
+            if r.status_code in (500, 502, 503, 504):
+                if tries + 1 < max_tries:
+                    tries += 1
+                    wait = 2 * (2 ** (tries - 1))
+                    log.info("%s busy (HTTP %s), retry %d/%d in %ss",
+                             prov.name, r.status_code, tries, max_tries - 1, wait)
+                    time.sleep(wait)
+                    continue
+                last = f"HTTP {r.status_code} on {prov.name}"
+                break
+            raise RuntimeError(f"{prov.name} error HTTP {r.status_code}: {(r.text or '')[:200]}")
+        self._mark_down(120)
+        raise RuntimeError(f"{prov.name} kept failing: {last}")
+
     def _translate_chunk(self, texts: list[str]) -> list[str]:
+        spec = self._spec
+        if spec is not None:
+            if spec.kind == "gemini":
+                return self._gemini(texts)
+            return self._chat(texts, spec)
         if self.provider == "gemini":
             return self._gemini(texts)
         if self.provider == "pollinations":
@@ -688,8 +795,7 @@ class Translator:
         """
         if not (text or "").strip():
             return ""
-        if (self.provider == "gemini" and getattr(self, "_gemini_down", False)
-                and time.time() < getattr(self, "_gemini_down_until", 0.0)):
+        if self._spec is not None and self._is_down():
             # the engine is in its cooldown: a single line is not worth another
             # two-minute wait, the page batch will try again after it
             return ""
@@ -775,9 +881,7 @@ class Translator:
             chunk = chunk[: len(lines)]
             payload = self._context_payload(chunk, texts)
             translated = None
-            gemini_down = (getattr(self, "_gemini_down", False)
-                           and time.time() < getattr(self, "_gemini_down_until", 0.0))
-            if self.provider == "gemini" and gemini_down:
+            if self._spec is not None and self._is_down():
                 try:
                     translated = self._pollinations(payload)
                     self.fallback_used += len(lines)

@@ -1,0 +1,113 @@
+"""Where the Arabic comes from, as configuration rather than code.
+
+A provider is a name, the shape of its API, a base URL, the environment variable
+that holds its key, a model, and its own limits. Adding one is a dict entry here
+or four environment variables in the workflow; the pipeline does not change.
+
+Two shapes are understood:
+
+* ``gemini`` - Google's own generateContent endpoint, the default and the path
+  the pipeline was built on.
+* ``openai`` - any OpenAI-compatible ``/chat/completions`` endpoint. Most of the
+  free services (Groq, Cerebras, Together, OpenRouter, Mistral, GitHub Models,
+  Cloudflare's gateway) speak this, which is why the seam is shaped around it.
+
+A provider carries its own ``rpm`` so that one service's rate limit never becomes
+another service's budget.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    kind: str = "openai"          # "gemini" or "openai"
+    base_url: str = ""            # openai only: everything before /chat/completions
+    model: str = ""
+    key_env: str = ""             # the environment variable holding the key
+    rpm: int = 12                 # calls a minute, this provider alone
+    headers: dict = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return _env(self.key_env) if self.key_env else ""
+
+    def problem(self) -> str:
+        """What is missing for this provider to be usable, or '' when it is."""
+        if self.kind == "gemini" and not self.key:
+            return f"{self.name}: {self.key_env or 'GEMINI_API_KEY'} is empty"
+        if self.kind == "openai":
+            if not self.base_url:
+                return f"{self.name}: no base URL"
+            if not self.model:
+                return f"{self.name}: no model"
+            if self.key_env and not self.key:
+                return f"{self.name}: {self.key_env} is empty"
+        return ""
+
+
+# Providers that are known to work with this pipeline. Everything else is a
+# name plus environment variables, so a new service needs no code at all.
+PROVIDERS: dict[str, Provider] = {
+    "gemini": Provider(
+        name="gemini",
+        kind="gemini",
+        model=_env("GEMINI_MODEL", "gemini-flash-lite-latest"),
+        key_env="GEMINI_API_KEY",
+        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+    ),
+    "openai": Provider(
+        name="openai",
+        kind="openai",
+        base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        model=_env("OPENAI_MODEL", "gpt-4o-mini"),
+        key_env="OPENAI_API_KEY",
+        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+    ),
+}
+
+# Names that are not OpenAI-shaped providers at all: they keep their own code
+# paths and must not be resolved into a Provider.
+LOCAL_ENGINES = {"pollinations", "google_free", "none"}
+
+
+def resolve(name: str) -> Provider | None:
+    """The provider behind a name, or None for a built-in non-provider engine.
+
+    A name that is not in the table becomes a provider described entirely by
+    environment variables:
+
+        TRANSLATE_PROVIDER=groq
+        TRANSLATE_BASE_URL=https://api.groq.com/openai/v1
+        TRANSLATE_MODEL=llama-3.3-70b-versatile
+        TRANSLATE_API_KEY=...
+        TRANSLATE_RPM=20
+    """
+    name = (name or "gemini").strip().lower()
+    if name in LOCAL_ENGINES:
+        return None
+    if name in PROVIDERS:
+        prov = PROVIDERS[name]
+        rpm = int(_env("TRANSLATE_RPM", "0") or 0)
+        if rpm and rpm != prov.rpm:
+            prov = Provider(**{**prov.__dict__, "rpm": rpm})
+        return prov
+    base = _env("TRANSLATE_BASE_URL")
+    model = _env("TRANSLATE_MODEL")
+    if not base or not model:
+        return None
+    return Provider(
+        name=name,
+        kind=_env("TRANSLATE_KIND", "openai") or "openai",
+        base_url=base,
+        model=model,
+        key_env=_env("TRANSLATE_KEY_ENV", "TRANSLATE_API_KEY") or "TRANSLATE_API_KEY",
+        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+    )

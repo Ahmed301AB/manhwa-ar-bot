@@ -70,6 +70,38 @@ For the pipeline itself, `TRANSLATE_PROVIDER=none` builds a real PDF from real
 page images without a single model call; that is the way to check OCR, drawing,
 slicing and the PDF path offline.
 
+## Adding a provider
+
+The translation layer is provider-agnostic. `mab/providers.py` holds the table
+and everything else reads from it. A provider is a name, a shape (`gemini` for
+Google's own endpoint, `openai` for anything that speaks `/chat/completions`), a
+base URL, the environment variable that holds its key, a model, and its own
+calls-a-minute budget.
+
+A service that is not in the table needs no code at all:
+
+    TRANSLATE_PROVIDER=groq
+    TRANSLATE_BASE_URL=https://api.groq.com/openai/v1
+    TRANSLATE_MODEL=llama-3.3-70b-versatile
+    TRANSLATE_API_KEY=...
+    TRANSLATE_RPM=20
+
+`TRANSLATE_KEY_ENV` renames the variable the key is read from, if a service
+should keep its own name (for example `GROQ_API_KEY`). A name that is already in
+the table wins over the environment, so the Gemini path behaves exactly as it
+did before this seam existed.
+
+Three things a provider does not get to change: the batch format (a JSON array of
+`{before, line, after}` objects, one answer per line, in order), the ship gate
+(any line with no Arabic fails the chapter), and the pacing and cooldown rules.
+Those are applied per provider, so one service's refusal never cools another, and
+each service is held to its own rate limit.
+
+`scripts/selftest_translate.py` covers the seam: it resolves a provider defined
+purely by environment, sends a request through the shared chat path, checks the
+URL it is called at, and checks that a cooldown on one provider leaves the other
+alone.
+
 ## What would fix the wall
 
 A paid Gemini key. A chapter is roughly two cents at list price, and paid traffic

@@ -3,6 +3,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import providers
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -83,13 +85,19 @@ class Config:
         return c
 
     def check(self) -> list[str]:
-        """Return a list of human-readable configuration problems."""
+        """Return a list of human-readable configuration problems.
+
+        Which service answers is configuration now, so the check asks the
+        provider table rather than keeping its own list of names: a provider
+        added through the environment is checked the same way as a built-in one.
+        """
         problems = []
-        if self.provider == "gemini" and not self.gemini_api_key:
-            problems.append("TRANSLATE_PROVIDER=gemini but GEMINI_API_KEY is empty")
-        if self.provider == "openai" and not self.openai_api_key:
-            problems.append("TRANSLATE_PROVIDER=openai but OPENAI_API_KEY is empty")
-        if self.provider not in ("gemini", "pollinations", "openai", "google_free", "none"):
+        spec = providers.resolve(self.provider)
+        if spec is not None:
+            problem = spec.problem()
+            if problem:
+                problems.append(problem)
+        elif self.provider not in providers.LOCAL_ENGINES:
             problems.append(f"unknown TRANSLATE_PROVIDER={self.provider!r}")
         if not os.path.exists(self.font_path):
             problems.append(f"Arabic font not found at {self.font_path}")
