@@ -84,6 +84,14 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'gemini' }}
+          # a provider that is not in mab/providers.py needs nothing but these:
+          # set them as repository variables (and the key as a secret) and the
+          # provider is selectable by name, with no code change
+          TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
+          TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
+          TRANSLATE_KEY_ENV: ${{ vars.TRANSLATE_KEY_ENV }}
+          TRANSLATE_RPM: ${{ vars.TRANSLATE_RPM }}
+          TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
           # the model this key answers with most often today: flash-lite and
           # flash-latest spend their day allowance early, gemma keeps serving
           GEMINI_MODEL: gemma-4-31b-it
