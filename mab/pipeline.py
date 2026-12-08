@@ -1028,7 +1028,7 @@ _MANUAL = {
 _MANUAL_INK = {
     1: [((140, 7128, 554, 7434), "Bingo~")],
     3: [((60, 7060, 615, 7415), "I NEED TO GO, TIE HER UP AND PLAY WITH HER!!!")],
-    7: [((59, 2581, 352, 2792), "OW~", "آخ~")],
+    7: [((59, 2530, 352, 2830), "OW~", "آخ~")],
     9: [((40, 2200, 660, 2582), "DID YOU REALLY THINK YOU COULD STOP ME WITH JUST THIS?!"),
         ((45, 5990, 495, 6212), "THEN...!")],
 }
