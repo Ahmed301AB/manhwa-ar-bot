@@ -717,14 +717,20 @@ def _missed_blocks(img, cfg, blocks, painted) -> list:
         covered[max(0, p[1] - 4) : p[3] + 4, max(0, p[0] - 4) : p[2] + 4] = True
     left = ink & ~covered
     clusters = _grid_clusters(left, 16)
-    clusters.sort(key=lambda b: (b[3] - b[1]) * (b[2] - b[0]))
+    # page order, not size order: sorting by area spent the budget on one-letter
+    # specks before it reached a real line further down the page
+    clusters.sort(key=lambda b: (b[1], b[0]))
     found = []
-    budget = 24
+    budget = 20
     for (x0, y0, x1, y1) in clusters:
         w, h = x1 - x0, y1 - y0
         if w < 30 or h < 18 or w > 700 or h > 240:
             continue
         if int(left[y0:y1, x0:x1].sum()) < 60:
+            continue
+        # lettering sits on a light ground: a cluster whose box is mostly dark is
+        # a brush stroke, a fold or a sound effect, and OCR on it only burns time
+        if float((a[y0:y1, x0:x1] > 232).mean()) < 0.55:
             continue
         if budget <= 0:
             break
