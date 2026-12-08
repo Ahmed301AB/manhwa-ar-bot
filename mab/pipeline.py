@@ -382,7 +382,7 @@ def _reread_short_blocks(img, blocks):
 
 
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
-                   paint_boxes=None, orig=None, bubbles=None):
+                   paint_boxes=None, orig=None, bubbles=None, force=False):
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
@@ -402,22 +402,22 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     for i in order:
         blk, ar = blocks[i], arabic[i]
         cx, cy = (blk.x0 + blk.x1) // 2, (blk.y0 + blk.y1) // 2
-        if any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
+        if not force and any(p[0] <= cx <= p[2] and p[1] <= cy <= p[3] for p in painted):
             rep.skipped_no_bubble += 1
             log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
             continue
         if cfg.provider != "none":
             # decide before touching the art: a block we will not letter must be
             # left exactly as drawn, never painted over and left empty
-            if (blk.y1 - blk.y0) < 24 or (blk.x1 - blk.x0) < 34:
+            if not force and ((blk.y1 - blk.y0) < 24 or (blk.x1 - blk.x0) < 34):
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if not _plausible_english(blk.text):
+            if not force and not _plausible_english(blk.text):
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if orig is not None and not _is_lettering(orig, blk.box):
+            if not force and orig is not None and not _is_lettering(orig, blk.box):
                 # folds, shading or a sound effect: OCR read shapes, not words.
                 # Painting here put a white hole in the drawing with nonsense
                 # Arabic inside it, so the block is left exactly as drawn.
@@ -431,7 +431,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             in_bubble = (bool(bubbles) and orig is not None
                          and len((blk.text or "").split()) >= 2
                          and _inside_bubble(orig, blk.box, bubbles))
-            if _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
+            if not force and _is_sfx(blk.text, blk.y1 - blk.y0) and not in_bubble:
                 # a word on light ground inside a closed bubble outline is
                 # dialogue by construction; anything outside one is judged by
                 # its shape, exactly as before
@@ -1005,6 +1005,28 @@ def _interior_blocks(img, cfg, painted, cur=None, regions=None) -> list:
     return found
 
 
+# Hand-targeted bubbles for chapter 21: the last lines the detector never
+# emitted. Each box is the inside of one bubble, found by eye at full
+# resolution, and the text is the line as it is printed. Nothing here is
+# detected, nothing here can spread: the cover floods only the light inside the
+# outline, and a block that would touch a drawing is refused by it.
+_MANUAL = {
+    1: [((140, 7128, 554, 7434), "Bingo~")],
+    7: [((30, 7450, 674, 7798), "YOU SHOULD'VE PREPARED A TONKATSU HAMMER!!")],
+    9: [((106, 2227, 599, 2714), "DID YOU REALLY THINK YOU COULD STOP ME WITH JUST THIS?!")],
+    10: [((262, 8795, 516, 9025), "ONE MORE!")],
+    11: [((225, 7060, 480, 7200), "It feels splendid...!"),
+         ((270, 11710, 635, 12000), "I'LL GET HIT...!")],
+}
+
+
+def _manual_blocks(number: int) -> list:
+    out = []
+    for (x0, y0, x1, y1), en in _MANUAL.get(number, []):
+        out.append(ocr.Block(lines=[en], x0=x0, y0=y0, x1=x1, y1=y1, conf=100.0))
+    return out
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
@@ -1048,6 +1070,12 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, extra, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles)
             blocks = blocks + extra
+    if cfg.provider != "none":
+        manual = _manual_blocks(number)
+        if manual:
+            img = _letter_blocks(img, manual, cfg, translator, rep, number, painted, stats,
+                                 paint_boxes, orig=img_orig, bubbles=None, force=True)
+            blocks = blocks + manual
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the art check runs after every change to the page: ink that went away
