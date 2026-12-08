@@ -5,6 +5,7 @@ import os
 
 import hashlib
 import json
+import threading
 import logging
 import os
 import re
@@ -127,6 +128,10 @@ class Translator:
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
         self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE + "\n\nWrite plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks)."
         self.fallback_used = 0
+        # one session per thread: pages are lettered concurrently, and a
+        # requests.Session is not meant to be shared across threads
+        self._local = threading.local()
+        self._cache_lock = threading.Lock()
         self.session = requests.Session()
         if cfg.proxy:
             self.session.proxies.update({"http": cfg.proxy, "https": cfg.proxy})
@@ -138,10 +143,11 @@ class Translator:
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
     def _save_cache(self):
-        try:
-            self.cache_path.write_text(json.dumps(self.cache, ensure_ascii=False), "utf-8")
-        except Exception as exc:  # noqa: BLE001
-            log.warning("could not write translation cache: %s", exc)
+        with self._cache_lock:
+            try:
+                self.cache_path.write_text(json.dumps(self.cache, ensure_ascii=False), "utf-8")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not write translation cache: %s", exc)
 
     # -------------------------------------------------------------- providers
     # Gemini answers 404 for a model it cannot serve this key right now (busy or
@@ -178,6 +184,16 @@ class Translator:
             return True
         return False
 
+    @property
+    def _sess(self):
+        s = getattr(self._local, "session", None)
+        if s is None:
+            s = requests.Session()
+            if self.cfg.proxy:
+                s.proxies.update({"http": self.cfg.proxy, "https": self.cfg.proxy})
+            self._local.session = s
+        return s
+
     def _live_models(self, extra=()) -> list:
         dead = getattr(self, "_dead_models", set())
         out: list = []
@@ -209,7 +225,7 @@ class Translator:
                 max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "2"))
                 tries = 0
                 while True:
-                    r = self.session.post(
+                    r = self._sess.post(
                         url,
                         # the documented REST way to send a Gemini key; works for both
                         # standard keys and the newer auth keys that AI Studio issues
@@ -285,7 +301,7 @@ class Translator:
             return cached
         out: list = []
         try:
-            r = self.session.get(
+            r = self._sess.get(
                 "https://generativelanguage.googleapis.com/v1beta/models",
                 headers={"x-goog-api-key": self.cfg.gemini_api_key},
                 params={"pageSize": 200},
@@ -344,7 +360,7 @@ class Translator:
                 continue
             for attempt in range(2):
                 try:
-                    r = self.session.post(
+                    r = self._sess.post(
                         "https://generativelanguage.googleapis.com/v1beta/models/"
                         f"{model}:generateContent",
                         headers={"x-goog-api-key": self.cfg.gemini_api_key},

@@ -5,7 +5,9 @@ import json
 import logging
 import re
 import shutil
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1765,48 +1767,92 @@ def run(
     timings: dict[str, float] = {"download": 0.0, "ocr": 0.0, "translate": 0.0,
                                  "draw": 0.0, "slice": 0.0, "save": 0.0, "pdf": 0.0}
     try:
-        for i, src in enumerate(sources, start=1):
-            _t = time.time()
-            try:
-                if image_paths:
-                    img = Image.open(src).convert("RGB")
-                else:
-                    img = download_one(src, cfg, referer)
-            except Exception as exc:  # noqa: BLE001
-                rep.notes.append(f"صورة {i} مش راضية تنزل: {str(exc)[:80]}")
+        # Pages are independent, so they are lettered concurrently: one page's
+        # tesseract runs while another page's model call is in flight and a third
+        # is being painted. Order is preserved by writing each page's strips in
+        # page order, so the PDF is the same one the serial loop produced.
+        workers = max(1, int(os.environ.get("PAGE_WORKERS", "4") or 4))
+        window = max(1, int(os.environ.get("PAGE_WINDOW", str(workers * 2)) or workers * 2))
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="page")
+        queue: list[tuple] = []
+
+        def _merge(dst: Report, src: Report) -> None:
+            for name in ("untranslated", "draw_failures", "dropped", "notes",
+                         "leftover_english", "ink_damage"):
+                getattr(dst, name).extend(getattr(src, name))
+            for name in ("blocks", "translated", "skipped_no_arabic", "skipped_credit",
+                         "skipped_sfx", "skipped_no_bubble"):
+                setattr(dst, name, getattr(dst, name) + getattr(src, name))
+
+        def _write_page(num: int, pieces) -> None:
+            for k, piece in enumerate(pieces):
+                path = scratch / f"p{num:03d}_{k:02d}.jpg"
+                _ts = time.time()
+                piece.convert("RGB").save(path, "JPEG", quality=88, optimize=False)
+                timings["save"] += time.time() - _ts
+                piece.close()
+                page_files.append(path)
+
+        def _drain(all_pages: bool = False) -> None:
+            while queue and (all_pages or len(queue) >= window):
+                i, num, fut, lrep, ltim = queue.pop(0)
+                try:
+                    pieces = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("page %d failed", i)
+                    rep.notes.append(f"page {i}: {str(exc)[:120]}")
+                    pieces = []
+                _write_page(num, pieces)
+                for name in ("ocr", "translate", "draw", "slice"):
+                    timings[name] += ltim.get(name, 0.0)
+                _merge(rep, lrep)
+                log.info(
+                    "page %d/%d done: ocr %.2f translate %.2f draw %.2f",
+                    i, total, ltim.get("ocr", 0.0), ltim.get("translate", 0.0),
+                    ltim.get("draw", 0.0),
+                )
                 if progress:
                     progress(i, total)
-                continue
+
+        def _work(img, lrep, ltim, num):
             try:
+                return _render_page(img, cfg, translator, lrep, num, debug_dir, verify, ltim)
+            finally:
+                img.close()
+
+        try:
+            for i, src in enumerate(sources, start=1):
+                _t = time.time()
+                try:
+                    if image_paths:
+                        img = Image.open(src).convert("RGB")
+                    else:
+                        img = download_one(src, cfg, referer)
+                except Exception as exc:  # noqa: BLE001
+                    rep.notes.append(f"صورة {i} مش راضية تنزل: {str(exc)[:80]}")
+                    if progress:
+                        progress(i, total)
+                    continue
                 probe = Page(i - 1, str(src), img, img.width, img.height)
                 reason = is_ad_strip(probe)
                 if reason:
                     rep.dropped.append(f"page {i} ({src}): {reason}")
+                    img.close()
                     continue
                 thumb = img.resize((16, 16)).convert("L").tobytes()
                 if thumb in seen:
                     rep.dropped.append(f"page {i} ({src}): duplicate of page {seen[thumb]}")
+                    img.close()
                     continue
                 seen[thumb] = i
                 used += 1
-                for k, piece in enumerate(_render_page(img, cfg, translator, rep, used, debug_dir, verify, timings)):
-                    path = scratch / f"p{used:03d}_{k:02d}.jpg"
-                    _ts = time.time()
-                    piece.convert("RGB").save(path, "JPEG", quality=88, optimize=False)
-                    timings["save"] += time.time() - _ts
-                    piece.close()
-                    page_files.append(path)
-            finally:
-                img.close()
-                del img
-            timings["download"] += time.time() - _t
-            log.info(
-                "page %d/%d: download %.2f ocr %.2f translate %.2f draw %.2f slice %.2f",
-                i, total, timings["download"], timings["ocr"], timings["translate"],
-                timings["draw"], timings["slice"],
-            )
-            if progress:
-                progress(i, total)
+                lrep, ltim = Report(), {}
+                queue.append((i, used, pool.submit(_work, img, lrep, ltim, used), lrep, ltim))
+                timings["download"] += time.time() - _t
+                _drain()
+            _drain(all_pages=True)
+        finally:
+            pool.shutdown(wait=True)
         rep.pages_used = used
         # a chapter that still holds English inside a bubble is the exact thing
         # that was rejected on 8 Dec. Every line gets its solo retries inside the
