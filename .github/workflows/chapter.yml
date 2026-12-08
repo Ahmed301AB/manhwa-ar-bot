@@ -79,6 +79,19 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python scripts/list_models.py
 
+      # a wrong base URL or a dead model should cost thirty seconds, not the
+      # whole forty-five minute job
+      - name: Preflight the provider
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'cloudflare' }}
+          TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
+          TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
+          TRANSLATE_RPM: ${{ vars.TRANSLATE_RPM }}
+          TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
+          WORKDIR: /tmp/manhwa-bot
+        run: python scripts/preflight.py
+
       - name: Translate the chapter
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
