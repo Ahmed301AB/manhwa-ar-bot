@@ -81,8 +81,22 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
             val = json.loads(candidate)
         except json.JSONDecodeError:
             continue
-        if isinstance(val, list) and len(val) == expected and all(isinstance(v, str) for v in val):
-            return [v.strip() for v in val]
+        if isinstance(val, list) and len(val) == expected:
+            out: list[str] = []
+            for v in val:
+                if isinstance(v, str):
+                    out.append(v.strip())
+                elif isinstance(v, dict):
+                    # the model was given objects and may answer in kind
+                    for k in ("line", "text", "translation", "arabic", "ar"):
+                        if isinstance(v.get(k), str):
+                            out.append(v[k].strip())
+                            break
+                    else:
+                        out.append("")
+                else:
+                    out.append("")
+            return out
     # last resort: one line per item
     lines = [ln.strip(' -"') for ln in raw.splitlines() if ln.strip()]
     if len(lines) == expected:
