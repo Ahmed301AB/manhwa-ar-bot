@@ -199,6 +199,13 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
         local = np.zeros_like(reach)
         local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
+        if False:
+            # the light region ran to the edge of the window: the flood escaped
+            # the bubble through a gap in its border, so "inside" and "outside"
+            # no longer mean anything. A tight rectangle around the lettering is
+            # the honest fallback - it cannot invent an interior.
+            use_reach = False
+            local = np.zeros_like(local)
         if local.any():
             fill = np.zeros_like(reach)
             for r in range(clip[1], clip[3]):
@@ -220,8 +227,8 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             use_reach = False
 
     if not use_reach and panel is None:
-        m = max(8, int(0.18 * bw_s))
-        my = max(6, int(0.26 * bh_s))
+        m = max(6, int(0.10 * bw_s))
+        my = max(6, int(0.14 * bh_s))
         fill = np.zeros_like(light)
         fill[
             max(0, blk[1] - my) : min(sh, blk[3] + my),
@@ -343,10 +350,21 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     zy = max(10, int(0.14 * bh))
     zone = np.zeros((ch, cw), bool)
     zone[
-        max(0, int((y0 - zy - win[1]) / scale)) : min(ch, int((y1 + zy - win[1]) / scale)),
-        max(0, int((x0 - zx - win[0]) / scale)) : min(cw, int((x1 + zx - win[0]) / scale)),
+        max(0, y0 - zy - win[1]) : min(ch, y1 + zy - win[1]),
+        max(0, x0 - zx - win[0]) : min(cw, x1 + zx - win[0]),
     ] = True
-    if use_reach:
+    # A flood that ran out of the bubble into the page's own light background
+    # makes "inside" meaningless: the enclosed part is then a slice of the page,
+    # not a bubble, and clipping the paint to it left the English untouched. When
+    # that happened the paint falls back to the block's own neighbourhood.
+    leaky = bool(
+        reach.any()
+        and (
+            reach[0, :].any() or reach[-1, :].any() or reach[:, 0].any() or reach[:, -1].any()
+            or reach.sum() > 8 * bbox_area
+        )
+    )
+    if use_reach and not leaky:
         # Everything inside the light region is fair game (that is the lettering's
         # own hole); a dark island inside a leaked region is not - that is the
         # bubble's border, and painting it makes the border disappear.
