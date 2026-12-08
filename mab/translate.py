@@ -63,7 +63,7 @@ Translate only "line". Use "before" and "after" to keep the dialogue flowing: wh
 
 Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
 
-MAX_CHARS = 2600
+MAX_CHARS = 6000
 
 
 def _clean(text: str) -> str:
@@ -142,21 +142,54 @@ class Translator:
     # list instead of giving up, so one bad answer never leaves English behind.
     GEMINI_FALLBACKS = ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest")
 
+    # Free-tier keys allow 20 requests per day per model. A model that answers
+    # 429 with a per-day quota is dead until tomorrow, so it is never asked again
+    # and the calls go to the models that still answer.
+    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest")
+
+    def _count_call(self, model: str, kind: str, status) -> None:
+        calls = getattr(self, "calls", None)
+        if calls is None:
+            calls = self.calls = {"total": 0, "ok": 0, "by_model": {}}
+        calls["total"] += 1
+        if status == 200:
+            calls["ok"] += 1
+        key = f"{model}:{kind}:{status}"
+        calls["by_model"][key] = calls["by_model"].get(key, 0) + 1
+        log.info("gemini call #%d %s %s -> HTTP %s", calls["total"], kind, model, status)
+
+    def _mark_dead(self, model: str, r) -> bool:
+        """Remember a model whose daily quota is gone. True when it was marked."""
+        dead = getattr(self, "_dead_models", None)
+        if dead is None:
+            dead = self._dead_models = set()
+        body = (r.text or "")
+        if r.status_code == 404 or (r.status_code == 429 and ("PerDay" in body or "per day" in body)):
+            if model not in dead:
+                log.warning("gemini %s is out for the day (HTTP %s), not asked again", model, r.status_code)
+            dead.add(model)
+            return True
+        return False
+
+    def _live_models(self, extra=()) -> list:
+        dead = getattr(self, "_dead_models", set())
+        out: list = []
+        for name in tuple(self.TEXT_MODELS) + tuple(extra) + (self.cfg.gemini_model,):
+            if name and name not in out and name not in dead:
+                out.append(name)
+        return out
+
     def _gemini(self, texts: list[str]) -> list[str]:
         body = {
             "contents": [{"role": "user", "parts": [{"text": self.prompt_ctx + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
-            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 2048},
+            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 8192},
         }
-        models: list[str] = []
-        # start with whichever model answered last, so a busy primary does not
-        # cost four wasted requests on every batch of the chapter
-        preferred = getattr(self, "_gemini_ok", None)
-        for name in ((preferred,) if preferred else ()) + (self.cfg.gemini_model,) + self.GEMINI_FALLBACKS:
-            if name and name not in models:
-                models.append(name)
+        models = self._live_models()
         last = ""
         for attempt in range(2):
             for model in models:
+                if model in getattr(self, "_dead_models", set()):
+                    continue
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{model}:generateContent"
@@ -169,6 +202,9 @@ class Translator:
                     json=body,
                     timeout=90,
                 )
+                self._count_call(model, "translate", r.status_code)
+                if r.status_code != 200:
+                    self._mark_dead(model, r)
                 if r.status_code == 200:
                     data = r.json()
                     try:
@@ -194,6 +230,9 @@ class Translator:
                     log.warning("gemini %s busy/unavailable (%s), next model", model, r.status_code)
                     continue
                 raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
+            models = self._live_models()
+            if not models:
+                break
             time.sleep(4)
         # every model refused: stop paying the model walk on every batch of the
         # chapter and let the caller move to another provider
@@ -272,10 +311,12 @@ class Translator:
         }
         preferred = getattr(self, "_gemini_ok", None)
         models: list = []
-        for name in self._read_models() + [preferred, self.cfg.gemini_model] + list(self.GEMINI_FALLBACKS):
-            if name and name not in models:
+        for name in self._live_models():
+            if name not in models:
                 models.append(name)
         for model in models:
+            if model in getattr(self, "_dead_models", set()):
+                continue
             for attempt in range(2):
                 try:
                     r = self.session.post(
@@ -287,6 +328,9 @@ class Translator:
                     )
                 except Exception as exc:  # network: try the next model
                     log.warning("gemini read %s: %s", model, exc)
+                    break
+                self._count_call(model, "read", r.status_code)
+                if r.status_code != 200 and self._mark_dead(model, r):
                     break
                 if r.status_code == 200:
                     try:
@@ -432,7 +476,7 @@ class Translator:
             else:
                 todo.append((i, t))
 
-        for start in range(0, len(todo), 20):
+        for start in range(0, len(todo), 40):
             chunk = todo[start : start + 20]
             lines = [t for _, t in chunk]
             # keep each request small
