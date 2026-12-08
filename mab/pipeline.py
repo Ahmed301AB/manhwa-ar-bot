@@ -102,6 +102,24 @@ _SOURCE_FIXES = {
 }
 
 
+# Words that appear in dialogue and almost never in the OCR reading of a
+# drawing. Used only to rescue a line the word-ratio test throws out.
+_COMMON_WORDS = {
+    "the", "you", "your", "yours", "is", "are", "was", "were", "be", "been",
+    "to", "so", "he", "she", "it", "we", "they", "them", "his", "her", "him",
+    "my", "me", "us", "our", "what", "why", "how", "when", "where", "who",
+    "not", "and", "but", "or", "if", "do", "does", "did", "done", "can",
+    "could", "will", "would", "should", "shall", "this", "that", "these",
+    "those", "here", "there", "now", "then", "just", "only", "like", "with",
+    "for", "from", "about", "all", "any", "get", "got", "going", "come",
+    "came", "make", "made", "know", "knew", "think", "thought", "said", "say",
+    "see", "seen", "look", "want", "need", "take", "took", "tell", "told",
+    "give", "gave", "alive", "dead", "die", "kill", "killed", "shit", "fuck",
+    "damn", "hell", "okay", "yeah", "well", "right", "still", "too", "very",
+    "more", "than", "out", "down", "over", "again", "back", "because", "let",
+    "himself", "myself", "everyone", "someone", "anything", "nothing",
+}
+
 _SHORT_LINES = {
     "you": "أنت", "yes": "نعم", "no": "لا", "why": "لماذا", "what": "ماذا",
     "who": "من", "how": "كيف", "stop": "توقف", "wait": "انتظر", "run": "اهرب",
@@ -581,6 +599,13 @@ def _plausible_english(text: str) -> bool:
     # hunting for one real word keeps noisy dialogue ("Ze SSS HE'S JUST A HUMAN
     # TO00.") and refuses that.
     if len(words) >= 2 and len(words) >= 0.35 * len(tokens):
+        return True
+    # "AH, SHIT... SO HE'S ALIVE?" is six tokens, two of them word-length, and
+    # the ratio test refused it as noise: contractions and interjections split a
+    # real line into scraps. A line carrying common English words is dialogue,
+    # and the OCR reading of hatching or an explosion carries none of them.
+    low = set(re.findall(r"[a-z]+", t.lower()))
+    if low & _COMMON_WORDS and len([x for x in tokens if len(x) >= 2]) >= 2:
         return True
     if len(words) == 1:
         # one word-length token is a bubble holding one word, unless the line is
