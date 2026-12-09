@@ -818,7 +818,16 @@ class Translator:
                 time.sleep(nap)
                 continue
             self._pace(prov.rpm)
-            r = self._sess.post(url, headers=headers, json=body, timeout=120)
+            try:
+                # a 4-line batch answers in 5 to 30 s; 120 s of silence is a hung
+                # call, and four of them cost the slice of chapter 25 ten lines
+                r = self._sess.post(url, headers=headers, json=body, timeout=60)
+            except requests.exceptions.Timeout:
+                tmo = locals().get("tmo", 0) + 1
+                log.warning("%s read timed out (%d), asking again", prov.name, tmo)
+                if tmo >= 3 or time.time() >= deadline:
+                    break
+                continue
             self._count_call(prov.model, "translate", r.status_code)
             if r.status_code == 200:
                 try:
