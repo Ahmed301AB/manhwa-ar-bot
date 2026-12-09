@@ -27,7 +27,11 @@ CREDITISH = re.compile(
     # the recruitment panel at the foot of every page of this scan: "WE ARE
     # RECRUITING!" was lettered over it and put Arabic across the artist's
     # credits header. A recruitment ad is not dialogue.
-    r"|recruit\w*)",
+    r"|recruit\w*"
+    # the ad strip the scan sits above its pages: "BETTER QUALITY / EXCLUSIVE
+    # CONTENT / MORE CHAPTERS / FAST UPDATES" was lettered as if it were
+    # dialogue on page 1 of chapter 25.
+    r"|better\s+quality|exclusive\s+content|more\s+chapters|fast\s+updates)",
     re.I,
 )
 
