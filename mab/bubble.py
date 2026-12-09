@@ -205,6 +205,26 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         max(1, min(sw, blk[2])),
         max(1, min(sh, blk[3])),
     )
+    # Grow the box until the ring just outside it holds no dark ink. The first
+    # dark thing outward is the bubble's own outline, so the paint stops inside
+    # the bubble while still reaching a line the OCR split off ("GH..." under the
+    # Arabic on page 3, "BU..." on page 12). On artwork the ring is dark at once
+    # and the box does not move at all.
+    for _ in range(24):
+        _gx = max(4, int(0.06 * max(1, blk[2] - blk[0])))
+        _gy = max(4, int(0.06 * max(1, blk[3] - blk[1])))
+        cand = (max(0, blk[0] - _gx), max(0, blk[1] - _gy),
+                min(sw, blk[2] + _gx), min(sh, blk[3] + _gy))
+        if cand == blk:
+            break
+        top = gray[max(0, cand[1] - 2):cand[1] + 1, cand[0]:cand[2]]
+        bot = gray[cand[3]:min(sh, cand[3] + 3), cand[0]:cand[2]]
+        left = gray[cand[1]:cand[3], max(0, cand[0] - 2):cand[0] + 1]
+        right = gray[cand[1]:cand[3], cand[2]:min(sw, cand[2] + 3)]
+        ring = np.concatenate([t.ravel() for t in (top, bot, left, right) if t.size])
+        if not ring.size or float((ring < 110).mean()) > 0.02:
+            break
+        blk = cand
     bw_s, bh_s = max(1, blk[2] - blk[0]), max(1, blk[3] - blk[1])
     bbox_area = bw_s * bh_s
 
