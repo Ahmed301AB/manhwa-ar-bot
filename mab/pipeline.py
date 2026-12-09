@@ -202,7 +202,11 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
             # caps tokens, or one long one. "SAN" and "SSS" came out of Arabic
             # lettering at this confidence and would have failed a clean chapter.
             if not _plausible_english(text):
-                continue
+                # "HMP?" has no vowel, so the plausibility test threw it away
+                # while a reader saw it in the bubble. A question mark on a caps
+                # scrap of three letters or more is dialogue, not OCR spray.
+                if not (text.rstrip().endswith("?") and max(len(t) for t in caps) >= 3):
+                    continue
             if len(caps) < 2 and max(len(t) for t in caps) < 5:
                 continue
         # credits and site addresses sit in a band along the top and bottom edge
@@ -210,6 +214,12 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
         if blk.y1 <= 0.06 * img.height or blk.y0 >= 0.94 * img.height:
             continue
         inside = bool(regions) and _inside_bubble(img, blk.box, regions)
+        if not inside and regions:
+            # the strict test needs the box wholly inside a bubble, so a bubble
+            # with a tail or a rounded corner lost its line and the chapter
+            # passed with "HMP?" in English on page 21 of chapter 25. Anything
+            # that sits on a bubble at all is lettering a reader sees.
+            inside = _overlaps_bubble(blk.box, regions)
         if not inside:
             inside = bubble.panel_kind(img, blk.box) is not None
         if not inside:
@@ -271,7 +281,32 @@ _SHORT_LINES = {
     "ow": "آخ", "ouch": "آخ", "ugh": "أخ", "eh": "إيه", "hi": "مرحبًا",
     "like": "يعني...", "sorry": "آسف", "thanks": "شكرًا", "okay": "حسنًا",
     "ok": "حسنًا", "sure": "بالتأكيد", "really": "حقًا؟", "please": "أرجوك",
+    "then": "ثم", "hmp": "همم؟", "hmm": "همم؟", "mm": "مم", "ehh": "إيه",
 }
+
+_TRANSLIT = {"a": "ا", "b": "ب", "c": "ك", "d": "د", "e": "ي", "f": "ف",
+             "g": "غ", "h": "ه", "i": "ي", "j": "ج", "k": "ك", "l": "ل",
+             "m": "م", "n": "ن", "o": "و", "p": "ب", "q": "ق", "r": "ر",
+             "s": "س", "t": "ت", "u": "و", "v": "ف", "w": "و", "x": "كس",
+             "y": "ي", "z": "ز"}
+
+
+def _translit(word: str) -> str:
+    """A name in Arabic letters, so no Latin is left inside a bubble.
+
+    A model asked for a bare name answers nothing ("no usable arabic for
+    'JAAN'"), and leaving it in English fails the chapter. Spelling it in
+    Arabic letters is what a letterer does with a name.
+    """
+    out = []
+    for ch in (word or "").lower():
+        ar = _TRANSLIT.get(ch)
+        if not ar:
+            continue
+        if out and out[-1] == ar:
+            continue
+        out.append(ar)
+    return "".join(out)
 
 
 def _is_sfx(text: str, height: int = 0) -> bool:
@@ -916,6 +951,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # bubble; only a phrase is trusted to the bubble path
             in_bubble = (bool(bubbles) and orig is not None
                          and _inside_bubble(orig, blk.box, bubbles))
+            overlaps = bool(bubbles) and _overlaps_bubble(blk.box, bubbles)
             if not force and not in_bubble and orig is not None and not lettering:
                 # not in a bubble and not on light paper: it is lettering drawn on
                 # the artwork (a face, a sign, speed lines). Painting there put
@@ -950,15 +986,36 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 if len((blk.text or "").split()) <= 1 and key in _SHORT_LINES:
                     ar = _SHORT_LINES[key]
             if not ar:
+                # a model that answers nothing for one bare line usually answers
+                # the second time it is asked, so ask once more before giving up
+                try:
+                    again = translator.translate([(blk.text or "")]) or []
+                except Exception:  # noqa: BLE001 - a failed retry is not a stop
+                    again = []
+                if again:
+                    ar = (again[0] or "").strip()
+                    if re.search(r"[A-Za-z]", ar):
+                        ar = " ".join(re.sub(r"[A-Za-z]+", " ", ar).split())
+                    if ar:
+                        log.info("second ask for %r -> %r", (blk.text or "")[:40], ar[:60])
+            if not ar:
+                _words = (blk.text or "").split()
+                if (len(_words) == 1 and _words[0].isupper()
+                        and re.fullmatch(r"[A-Za-z][A-Za-z'\-]*", _words[0])
+                        and _translit(_words[0])):
+                    ar = _translit(_words[0])
+                    log.info("name with no translation, spelled in arabic: %r -> %r",
+                             _words[0], ar)
+            if not ar:
                 rep.skipped_no_arabic += 1
                 log.info("no usable arabic for %r", (blk.text or "")[:40])
-                _note_left(rep, number, blk, "no arabic", ground, in_bubble)
+                _note_left(rep, number, blk, "no arabic", ground, in_bubble or overlaps)
                 continue
             if render.is_transliteration(ar):
                 rep.skipped_no_arabic += 1
                 log.info("spelled-out letters, left as drawn: %r -> %r",
                          (blk.text or "")[:40], ar[:60])
-                _note_left(rep, number, blk, "transliteration", ground, in_bubble)
+                _note_left(rep, number, blk, "transliteration", ground, in_bubble or overlaps)
                 continue
         bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
         if cfg.provider != "none" and not render.fits_readably(
@@ -1000,7 +1057,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # own box is mostly light paper can be a bubble with English in it.
             _a = np.asarray(img.convert("L"))[blk.y0:blk.y1, blk.x0:blk.x1]
             if _a.size and float((_a > 195).mean()) >= 0.45:
-                _note_left(rep, number, blk, "no cover", ground, in_bubble)
+                _note_left(rep, number, blk, "no cover", ground, in_bubble or overlaps)
             continue
         img, box, colour, paint = covered
         if paint_boxes is not None:
@@ -1297,6 +1354,69 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | 
     return sorted(found, key=lambda r: -r[4])
 
 
+def _vision_unread_bubbles(orig, cfg, translator, regions, painted, blocks, limit: int = 2) -> list:
+    """Bubbles no pass could read, read by the model.
+
+    OCR does not read every hand-lettered bubble: the bottom bubble of page 21
+    of chapter 25 came back empty at every zoom while a reader saw "HM?" in it,
+    and the chapter would have shipped with it in English. The model reads the
+    crop, and the ink box inside it is what gets lettered. Bounded to a couple
+    of bubbles a page so the run stays inside its budget.
+    """
+    from scipy import ndimage
+
+    out = []
+    a = np.asarray(orig.convert("L")).astype(np.int16)
+    H, W = a.shape
+    for (bx0, by0, bx1, by1) in regions or ():
+        if len(out) >= limit:
+            break
+        if bx1 - bx0 < 60 or by1 - by0 < 40:
+            continue
+        if any(_boxes_touch((bx0, by0, bx1, by1), q) for q in painted):
+            continue
+        if any(_boxes_touch((bx0, by0, bx1, by1), b.box) for b in blocks):
+            continue
+        pad = 6
+        cx0, cy0 = max(0, bx0 - pad), max(0, by0 - pad)
+        cx1, cy1 = min(W, bx1 + pad), min(H, by1 + pad)
+        crop = orig.crop((cx0, cy0, cx1, cy1))
+        g = np.asarray(crop.convert("L")).astype(np.int16)
+        dark = g < 150
+        if int(dark.sum()) < 200:
+            continue
+        lab, n = ndimage.label(dark)
+        edge = np.zeros_like(dark)
+        edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+        touch = set(np.unique(lab[edge & dark]).tolist()) - {0}
+        keep = np.zeros_like(dark)
+        for rid in range(1, n + 1):
+            if rid in touch:
+                continue
+            keep |= lab == rid
+        ys, xs = np.nonzero(keep)
+        if not len(ys) or int(keep.sum()) < 150:
+            continue
+        ib = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+        iw, ih = ib[2] - ib[0], ib[3] - ib[1]
+        if ih < 12 or iw < 12:
+            continue
+        # a band of lettering, not a drawing: ink that fills its box is art
+        if int(keep.sum()) > 0.55 * iw * ih:
+            continue
+        try:
+            text = (translator.read_crop(crop) or "").strip()
+        except Exception:  # noqa: BLE001 - a failed read is not a stopped page
+            text = ""
+        if not _residual_ok(text, 80.0, from_model=True):
+            continue
+        box = (ib[0] + cx0, ib[1] + cy0, ib[2] + cx0, ib[3] + cy0)
+        out.append(ocr.Block(lines=[text], x0=box[0], y0=box[1], x1=box[2], y1=box[3],
+                             conf=80.0))
+        log.info("p%d: the model read a bubble no pass could read: %r", 0, text[:50])
+    return out
+
+
 def _missed_blocks(img, cfg, blocks, painted) -> list:
     """Read lettering that both the page pass and the bubble pass missed.
 
@@ -1424,6 +1544,25 @@ def _bubble_regions(img) -> list:
     return cand
 
 
+def _overlaps_bubble(box, regions, frac: float = 0.25) -> bool:
+    """True when a block's box sits on a bubble at all.
+
+    The gate uses this, not the strict inside test: lettering that overlaps a
+    bubble is what a reader sees as dialogue even when its box runs past the
+    bubble's edge (a tail, a rounded corner). A block entirely outside every
+    bubble is lettering on the drawing, a Korean sound effect or a credit
+    strip, and only that is left as drawn and not counted.
+    """
+    x0, y0, x1, y1 = box
+    bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+    for (bx0, by0, bx1, by1) in regions or ():
+        ix = max(0, min(x1, bx1) - max(x0, bx0))
+        iy = max(0, min(y1, by1) - max(y0, by0))
+        if ix * iy >= frac * bw * bh:
+            return True
+    return False
+
+
 def _inside_bubble(orig, box, regions, inset: int = 4) -> bool:
     """A word inside a bubble and not reaching its edge.
 
@@ -1486,8 +1625,14 @@ def _interior_blocks(img, cfg, painted, cur=None, regions=None) -> list:
         w, h = x1 - x0, y1 - y0
         if w < 60 or h < 40:
             continue
-        # the page's own background is a light component too: it reaches an edge
-        if x0 <= 2 or y0 <= 2 or x1 >= W - 2 or y1 >= H - 2:
+        # the page's own background is a light component too: it reaches an
+        # edge. A bubble can reach one as well, and skipping every edge-touching
+        # region lost the bubble at the bottom of page 21 of chapter 25, which
+        # then shipped with "HM?" still in English inside it. So only a region
+        # big enough to be the page's own paper is skipped here; a smaller one
+        # that reaches an edge still has to pass the dark-ring test below.
+        edge_touching = x0 <= 2 or y0 <= 2 or x1 >= W - 2 or y1 >= H - 2
+        if edge_touching and sizes[i] > 0.15 * W * H:
             continue
         if sizes[i] / float(w * h) < 0.40:
             continue
@@ -1498,7 +1643,14 @@ def _interior_blocks(img, cfg, painted, cur=None, regions=None) -> list:
         ring = ~ndimage.binary_dilation(own, iterations=m)
         if ring.sum() < 60:
             continue
-        if float((a[ry0:ry1, rx0:rx1][ring] < 130).mean()) < 0.30:
+        ring_dark = float((a[ry0:ry1, rx0:rx1][ring] < 130).mean())
+        if edge_touching:
+            # a bubble that runs off the page has its outline on most of its
+            # border but not all of it, so ask for more ink around it than a
+            # closed bubble needs, and for it to be mostly paper inside
+            if ring_dark < 0.45 or sizes[i] / float(w * h) < 0.50:
+                continue
+        elif ring_dark < 0.30:
             continue
         # already lettered: the ink this region held is gone from the page now
         if cg is not None:
@@ -2036,6 +2188,20 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, inner, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + inner
+    if cfg.provider != "none" and getattr(translator, "read_crop", None) is not None:
+        try:
+            seen = _vision_unread_bubbles(img_orig, cfg, translator, bubbles or (),
+                                          painted, blocks)
+        except Exception as exc:  # noqa: BLE001 - never stop a page for this
+            log.warning("p%d: the unread-bubble read failed: %s", number, exc)
+            seen = []
+        if seen:
+            rep.blocks += len(seen)
+            log.info("page %d bubbles the model read: %s", number,
+                     [(b.box, (b.text or "")[:28]) for b in seen])
+            img = _letter_blocks(img, seen, cfg, translator, rep, number, painted, stats,
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+            blocks = blocks + seen
     if cfg.provider != "none":
         extra = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
         if extra:
