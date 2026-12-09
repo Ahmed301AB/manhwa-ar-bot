@@ -30,6 +30,8 @@ def _env_float(name: str, default: float) -> float:
 class Config:
     telegram_token: str = ""
     provider: str = "gemini"
+    # independent pools, in the order they are asked: "cloudflare,cloudflare2"
+    chain: list = field(default_factory=list)
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     openai_base_url: str = "https://api.openai.com/v1"
@@ -59,6 +61,7 @@ class Config:
         c = cls(
             telegram_token=_env("TELEGRAM_BOT_TOKEN"),
             provider=(_env("TRANSLATE_PROVIDER", "gemini") or "gemini").lower(),
+            chain=[n.strip().lower() for n in (_env("TRANSLATE_CHAIN") or "").split(",") if n.strip()],
             gemini_api_key=_env("GEMINI_API_KEY"),
             gemini_model=_env("GEMINI_MODEL", "gemini-2.5-flash"),
             openai_base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
@@ -92,13 +95,26 @@ class Config:
         added through the environment is checked the same way as a built-in one.
         """
         problems = []
-        spec = providers.resolve(self.provider)
-        if spec is not None:
+        names = self.chain or [self.provider]
+        pool_problems: list[str] = []
+        usable = False
+        for i, name in enumerate(names):
+            spec = providers.resolve(name, primary=(i == 0))
+            if spec is None:
+                if name in providers.LOCAL_ENGINES:
+                    usable = True
+                    continue
+                pool_problems.append(f"{name}: no base URL, model or key for this pool")
+                continue
             problem = spec.problem()
             if problem:
-                problems.append(problem)
-        elif self.provider not in providers.LOCAL_ENGINES:
-            problems.append(f"unknown TRANSLATE_PROVIDER={self.provider!r}")
+                pool_problems.append(problem)
+            else:
+                usable = True
+        # one usable pool is enough: a chain that still has an account with
+        # neurons left is a working configuration, not a broken one
+        if not usable:
+            problems.extend(pool_problems or ["no usable translate provider"])
         if not os.path.exists(self.font_path):
             problems.append(f"Arabic font not found at {self.font_path}")
         return problems

@@ -91,6 +91,12 @@ jobs:
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'cloudflare' }}
           TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
+          # independent pools, asked in this order: a spent account hands the
+          # batch to the next one instead of failing the chapter
+          TRANSLATE_CHAIN: ${{ vars.TRANSLATE_CHAIN }}
+          CLOUDFLARE2_BASE_URL: ${{ vars.CLOUDFLARE2_BASE_URL }}
+          CLOUDFLARE2_MODEL: ${{ vars.CLOUDFLARE2_MODEL }}
+          CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
           # Cloudflare allows 300 text-generation calls a minute for this model, so
           # the provider default of 60 is the pace we want; the repository variable
           # still wins if someone needs to slow a different engine down.
@@ -109,6 +115,12 @@ jobs:
           # provider is selectable by name, with no code change
           TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
+          # independent pools, asked in this order: a spent account hands the
+          # batch to the next one instead of failing the chapter
+          TRANSLATE_CHAIN: ${{ vars.TRANSLATE_CHAIN }}
+          CLOUDFLARE2_BASE_URL: ${{ vars.CLOUDFLARE2_BASE_URL }}
+          CLOUDFLARE2_MODEL: ${{ vars.CLOUDFLARE2_MODEL }}
+          CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
           # Cloudflare allows 300 text-generation calls a minute for this model, so
           # the provider default of 60 is the pace we want; the repository variable
           # still wins if someone needs to slow a different engine down.

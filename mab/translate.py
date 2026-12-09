@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from .providers import Provider, resolve
+from .providers import Provider, resolve, resolve_chain
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
 _LATIN_WORD = re.compile(r"[A-Za-z]{3,}")
@@ -24,6 +24,21 @@ log = logging.getLogger(__name__)
 
 class TranslationUnavailable(RuntimeError):
     """No engine could translate: the chapter must fail instead of shipping."""
+
+
+class PoolSpent(RuntimeError):
+    """One pool's day is gone, so the batch belongs to the next pool.
+
+    Cloudflare says it plainly: HTTP 429, "you have used up your daily free
+    allocation of 10,000 neurons". Waiting twenty seconds and asking the same
+    spent pool again is what turned a spent allowance into a dead chapter; a
+    second account answers the same batch straight away.
+    """
+
+    def __init__(self, pool: str, detail: str = ""):
+        super().__init__(f"{pool} is out of its daily allocation")
+        self.pool = pool
+        self.detail = " ".join((detail or "").split())
 
 PROMPT_MSA = """You translate English comic and manhwa dialogue into clear Modern Standard Arabic (العربية الفصحى).
 
@@ -219,7 +234,17 @@ class Translator:
         # which service answers, and what it needs. None means a built-in
         # engine (pollinations, google_free, none) that has its own code path.
         self._provider = (cfg.provider or "gemini").strip().lower()
-        self._spec = resolve(self._provider)
+        # the chain is an ordered list of independent pools: the first answers
+        # until its day is gone, then the same batch goes to the next. One name
+        # means one pool, exactly as before.
+        self._chain = [n for n in (getattr(cfg, "chain", None) or [self._provider]) if n]
+        if not self._chain:
+            self._chain = [self._provider]
+        self._pools = resolve_chain(self._chain)
+        self._pool = 0
+        self._spent = set()
+        self._pool_lock = threading.Lock()
+        self._spec = self._pools[0]
         # model calls are paced and a refused model cools down instead of dying:
         # four pages asking in the same second is a burst, not a spent day. Both
         # are keyed by provider, because one service's refusal is not another's.
@@ -229,6 +254,45 @@ class Translator:
         self.session = requests.Session()
         if cfg.proxy:
             self.session.proxies.update({"http": cfg.proxy, "https": cfg.proxy})
+
+    # ------------------------------------------------------------- pool chain
+    @property
+    def pool(self) -> str:
+        """The pool answering right now."""
+        return self._chain[self._pool]
+
+    @property
+    def pool_spec(self):
+        """The provider behind the pool answering right now."""
+        return self._pools[self._pool]
+
+    def _another_pool(self) -> bool:
+        """True while a pool other than this one still has its day.
+
+        A single pool is not another pool: with one name the chain keeps exactly
+        the behaviour it had before chains existed, so a spent account alone
+        still fails the way the pipeline has always failed it.
+        """
+        here = self.pool
+        return any(name not in self._spent for name in self._chain if name != here)
+
+    def _retire(self, pool: str):
+        """Retire a spent pool for this run and name the pool that follows.
+
+        Retiring the pool named by the refusal, rather than whichever pool is
+        current, matters: pages are lettered in parallel, so two threads can be
+        refused by the same pool a moment apart, and the second one must not
+        retire the pool the first one just moved to.
+        """
+        with self._pool_lock:
+            self._spent.add(pool)
+            if self._chain[self._pool] not in self._spent:
+                return self._chain[self._pool]
+            for i, name in enumerate(self._chain):
+                if name not in self._spent:
+                    self._pool = i
+                    return name
+            return None
 
     # ------------------------------------------------------------------ cache
     def _key(self, text: str) -> str:
@@ -269,7 +333,7 @@ class Translator:
             calls["ok"] += 1
         key = f"{model}:{kind}:{status}"
         calls["by_model"][key] = calls["by_model"].get(key, 0) + 1
-        log.info("%s call #%d %s %s -> HTTP %s", self._provider, calls["total"], kind, model, status)
+        log.info("%s call #%d %s %s -> HTTP %s", self.pool, calls["total"], kind, model, status)
 
     @staticmethod
     def _retry_delay(r) -> int:
@@ -300,6 +364,22 @@ class Translator:
             return delay > 1800 or delay == 0
         return False
 
+    def _pool_spent(self, r) -> bool:
+        """True when this pool's day is gone, not when we asked too fast.
+
+        Cloudflare names it in the body ("you have used up your daily free
+        allocation of 10,000 neurons"); Gemini names a per-day quota; a
+        per-minute 429 names neither. Only a spent day is worth leaving a pool
+        for, and a burst is worth a short wait.
+        """
+        body = r.text or ""
+        low = body.lower()
+        if "daily free allocation" in low or "used up your daily" in low:
+            return True
+        if "neuron" in low and "3040" in body:
+            return True
+        return self._daily_quota_gone(r)
+
     def _mark_dead(self, model: str, r) -> bool:
         """Retire a model name this key cannot call at all. True when retired.
 
@@ -313,7 +393,7 @@ class Translator:
         if r.status_code == 404:
             if self._ckey(model) not in dead:
                 log.warning("%s %s does not exist for this key (HTTP 404), not asked again",
-                            self._provider, model)
+                            self.pool, model)
             dead.add(self._ckey(model))
             return True
         return False
@@ -348,11 +428,11 @@ class Translator:
         back 429 three seconds into a run that had just been answered three times.
         """
         if rpm is None:
-            rpm = int(os.environ.get("TRANSLATE_RPM", str(getattr(self._spec, "rpm", 12))) or 12)
+            rpm = int(os.environ.get("TRANSLATE_RPM", str(getattr(self.pool_spec, "rpm", 12))) or 12)
         if rpm <= 0:
             return
         window = 60.0
-        times = self._pace_times.setdefault(self._provider, [])
+        times = self._pace_times.setdefault(self.pool, [])
         with Translator._PACE_LOCK:
             for _ in range(2):
                 now = time.time()
@@ -362,13 +442,13 @@ class Translator:
                     break
                 wait = window - (now - times[0]) + 0.2
                 log.info("%s pacing: %d calls inside the last minute, waiting %.1fs",
-                         self._provider, len(times), max(wait, 0.2))
+                         self.pool, len(times), max(wait, 0.2))
                 time.sleep(max(wait, 0.2))
             times.append(time.time())
 
     def _ckey(self, model: str) -> str:
         """A model name that carries the provider it belongs to."""
-        return f"{self._provider}:{model}"
+        return f"{self.pool}:{model}"
 
     def _cool(self, model: str, seconds: float) -> None:
         key = self._ckey(model)
@@ -380,16 +460,16 @@ class Translator:
 
     def _soonest_cooldown(self) -> float:
         now = time.time()
-        prefix = self._provider + ":"
+        prefix = self.pool + ":"
         left = [v - now for k, v in self._cool_until.items() if k.startswith(prefix) and v > now]
         return min(left) if left else 0.0
 
     def _is_down(self) -> bool:
         """True while this provider is in its short give-up window."""
-        return time.time() < self._down_until.get(self._provider, 0.0)
+        return time.time() < self._down_until.get(self.pool, 0.0)
 
     def _mark_down(self, seconds: float = 120.0) -> None:
-        self._down_until[self._provider] = time.time() + seconds
+        self._down_until[self.pool] = time.time() + seconds
 
     def _gemini_body(self, model: str, texts: list[str]) -> dict:
         """The request for one model, with the parameters that model needs.
@@ -492,6 +572,10 @@ class Translator:
                 raise RuntimeError(f"Gemini error HTTP {r.status_code}: {r.text[:200]}")
             left = deadline - time.time()
             soon = self._soonest_cooldown()
+            # every model this key can call is spent or retired: the next pool
+            # answers now instead of the chapter waiting out a day
+            if not self._live_models() and self._another_pool():
+                raise PoolSpent("gemini", last)
             if not self._live_models() and soon and left > 1:
                 nap = min(soon + 1.0, left, 90.0)
                 log.info("every gemini model is cooling down, waiting %.0fs", nap)
@@ -689,7 +773,7 @@ class Translator:
                 self._translate_chunk,
                 window=window,
                 max_items=int(os.environ.get("TRANSLATE_BATCH", "0")
-                              or getattr(self._spec, "batch", 40) or 40),
+                              or getattr(self.pool_spec, "batch", 40) or 40),
                 parallel=int(os.environ.get("TRANSLATE_PARALLEL", "4") or 4),
             )
         return co.ask(payload)
@@ -762,6 +846,8 @@ class Translator:
                     f"Check {prov.key_env or 'the key'}."
                 )
             if r.status_code == 429:
+                if self._pool_spent(r) and self._another_pool():
+                    raise PoolSpent(prov.name, r.text or "")
                 delay = self._retry_delay(r)
                 cool = max(delay, 20)
                 log.warning(
@@ -787,22 +873,42 @@ class Translator:
         raise RuntimeError(f"{prov.name} kept failing: {last}")
 
     def _translate_chunk(self, texts: list[str]) -> list[str]:
-        spec = self._spec
+        """Ask the first pool that still has its day.
+
+        A pool that answers "you have used up your daily free allocation" is
+        retired for the rest of the run, and the same lines go to the next pool
+        in the chain. That is the whole point of having two.
+        """
+        while True:
+            spec = self.pool_spec
+            try:
+                return self._dispatch(texts, spec)
+            except PoolSpent as exc:
+                nxt = self._retire(exc.pool)
+                if nxt is None:
+                    raise RuntimeError(str(exc)) from None
+                log.warning(
+                    "%s is out of its daily allocation (%s); the next %d line(s) go to %s",
+                    exc.pool, exc.detail[:160], len(texts), nxt,
+                )
+
+    def _dispatch(self, texts: list[str], spec) -> list[str]:
+        name = self.pool
         if spec is not None:
             if spec.kind == "gemini":
                 return self._gemini(texts)
             return self._chat(texts, spec)
-        if self.provider == "gemini":
+        if name == "gemini":
             return self._gemini(texts)
-        if self.provider == "pollinations":
+        if name == "pollinations":
             return self._pollinations(texts)
-        if self.provider == "openai":
+        if name == "openai":
             return self._openai_like(
                 texts, self.cfg.openai_base_url, self.cfg.openai_api_key, self.cfg.openai_model
             )
-        if self.provider == "google_free":
+        if name == "google_free":
             return self._google_free(texts)
-        if self.provider == "stub":
+        if name == "stub":
             # A fixed Arabic line, no network. The whole pipeline (OCR, the
             # dialogue filter, the lanes, the paint, the PDF) runs exactly as it
             # does for a real model, which is how a night with no allowance left
@@ -814,7 +920,7 @@ class Translator:
             if delay > 0:
                 time.sleep(delay)
             return [" ".join(words[: 3 + (len(t) % 5)]) for t in texts]
-        if self.provider == "none":
+        if name == "none":
             return [p["line"] if isinstance(p, dict) else p for p in texts]
         raise RuntimeError(f"unknown provider {self.provider!r}")
 
@@ -843,7 +949,7 @@ class Translator:
         """
         if not (text or "").strip():
             return ""
-        if self._spec is not None and self._is_down():
+        if self._is_down():
             # the engine is in its cooldown: a single line is not worth another
             # two-minute wait, the page batch will try again after it
             return ""
@@ -923,7 +1029,7 @@ class Translator:
         # one request never carries more lines than the provider is known to
         # answer inside its output cap: cloudflare truncated every reply that ran
         # long, and a truncated reply is a page with no Arabic on it
-        step = max(1, min(20, int(getattr(self._spec, "batch", 20) or 20)))
+        step = max(1, min(20, int(getattr(self.pool_spec, "batch", 20) or 20)))
         for start in range(0, len(todo), step):
             chunk = todo[start : start + step]
             lines = [t for _, t in chunk]
@@ -945,7 +1051,7 @@ class Translator:
                 # 36 waits of fifteen seconds that ate most of the job's 45 minutes
                 # while covering 12 lines. The plain machine pass below is slower
                 # in quality but costs seconds, not minutes.
-                if self.provider == "gemini":
+                if self.pool == "gemini":
                     log.warning("asking each of %d lines on its own", len(lines))
                     self._recover_alone(chunk, result, texts)
                     continue
@@ -956,7 +1062,7 @@ class Translator:
                     self.fallback_used += len(lines)
                 except Exception as exc2:  # noqa: BLE001
                     log.warning("fallback translation also failed: %s", exc2)
-                    if self.provider == "gemini":
+                    if self.pool == "gemini":
                         self._recover_alone(chunk, result, texts)
                         continue
                     for i, t in chunk:
@@ -979,6 +1085,6 @@ class Translator:
                 result[i] = dst
                 self.cache[self._key(src)] = dst
             self._save_cache()
-            if self.provider in ("gemini", "pollinations", "openai"):
+            if self.pool in ("gemini", "pollinations", "openai"):
                 time.sleep(float(os.environ.get("TRANSLATE_PAUSE", "0.4")))
         return result

@@ -102,7 +102,7 @@ PROVIDERS: dict[str, Provider] = {
 LOCAL_ENGINES = {"pollinations", "google_free", "none", "stub"}
 
 
-def resolve(name: str) -> Provider | None:
+def resolve(name: str, primary: bool = True) -> Provider | None:
     """The provider behind a name, or None for a built-in non-provider engine.
 
     A name that is not in the table becomes a provider described entirely by
@@ -130,6 +130,25 @@ def resolve(name: str) -> Provider | None:
         if tokens and tokens != prov.max_tokens:
             changes["max_tokens"] = tokens
         return Provider(**{**prov.__dict__, **changes}) if changes else prov
+    if not primary:
+        # a second pool in a chain is a name plus its own three variables
+        # (CLOUDFLARE2_BASE_URL, CLOUDFLARE2_MODEL, CLOUDFLARE2_API_KEY).
+        # Falling back to the primary's base URL here would quietly ask the same
+        # spent account again under a second name, which is the one mistake this
+        # whole change exists to prevent.
+        prefix = name.upper().replace("-", "_")
+        base = _env(prefix + "_BASE_URL")
+        model = _env(prefix + "_MODEL")
+        if not base or not model:
+            return None
+        return Provider(
+            name=name,
+            kind=_env(prefix + "_KIND", "openai") or "openai",
+            base_url=base,
+            model=model,
+            key_env=_env(prefix + "_KEY_ENV", prefix + "_API_KEY") or prefix + "_API_KEY",
+            rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+        )
     base = _env("TRANSLATE_BASE_URL")
     model = _env("TRANSLATE_MODEL")
     if not base or not model:
@@ -142,3 +161,15 @@ def resolve(name: str) -> Provider | None:
         key_env=_env("TRANSLATE_KEY_ENV", "TRANSLATE_API_KEY") or "TRANSLATE_API_KEY",
         rpm=int(_env("TRANSLATE_RPM", "12") or 12),
     )
+
+
+def resolve_chain(names: list[str]) -> list:
+    """Resolve an ordered list of pool names, each to its own provider.
+
+    A chain is a list of independent pools, usually two accounts on the same
+    service: the first answers until its day is gone, then the next one does.
+    The first name keeps the TRANSLATE_* variables it always had; every later
+    one must bring its own, so a chain entry can never inherit the primary's
+    key and quietly ask the same spent account again.
+    """
+    return [resolve(n, primary=(i == 0)) for i, n in enumerate(names) if n]
