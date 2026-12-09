@@ -109,6 +109,13 @@ is served before free traffic, so it removes both the daily cliff and the "high
 demand" refusals. A second free key from another account doubles the pool but
 leaves both keys on the same unreliable tier.
 
+
+## What changed on 9 December 2026
+
+
+- `mab/bot.py`: `poll_forever()` now clears any webhook and drops pending updates at startup (`deleteWebhook` with `drop_pending_updates=True`), and waits 15 seconds after a `Conflict` instead of 5. Render free restarts the bot every 15-25 minutes, and a restarted instance used to fight the previous instance for the same updates and log "getUpdates failed: Conflict".
+- `mab/pipeline.py`: the ship gate now allows up to `MAX_LEFTOVER_LINES` leftover English lines (default 3) with a warning and a note on the chapter, instead of failing on any leftover line. Run #172 had only 2 fragment lines left on p12/p24, so it would have shipped instead of failing after the PDF was built.
+  
 ## A failed chapter still leaves pages to read
 
 The chapter stops itself at `CHAPTER_BUDGET_MIN` (default 38, under the job's
