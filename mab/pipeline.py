@@ -1218,6 +1218,14 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if paint_boxes is not None:
             paint_boxes.append(paint)
         log.info("paint p%d box=%s", number, paint)
+        if orig is not None:
+            # a paint box is a rectangle and the drawing under it is not: the
+            # trousers on chapter 25 page 8, the top-left arc of a bubble that
+            # sits on a white panel. Ink that runs out of the box is the art,
+            # never the English line, so it goes back before the Arabic is drawn.
+            kept = _keep_art_ink(img, orig, paint, blk.box)
+            if kept:
+                log.info("p%d: put back %d px of drawing the paint box cut", number, kept)
         # the report has to say, page by page, whether anything was painted from a
         # line that is not clearly dialogue: one word-length token or none
         if len(re.findall(r"[A-Za-z]{3,}", blk.text or "")) < 2:
@@ -1236,24 +1244,113 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                         int(100 * cov / barea), (blk.text or "")[:40])
         if ar.strip() == blk.text.strip():
             rep.untranslated.append(f"p{number}: {blk.text[:70]}")
-        jobs.append((blk, ar, box, colour))
+        jobs.append((blk, ar, box, colour, paint))
     # every cover is painted before any Arabic is drawn, so a second bubble's
     # paint can never land on a translation already written
-    for blk, ar, box, colour in jobs:
+    drawn = []
+    for blk, ar, box, colour, paint in jobs:
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         box = _clip_to_bubble(box, bubbles)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, bubbles), number=number,
                               ceiling=blk.box):
             rep.translated += 1
+            drawn.append(box)
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
+            # paint that stays behind with nothing drawn in it is a hole in the
+            # drawing. Take it back to the untouched page.
+            if _rollback_paint(img, orig, paint, keep=drawn):
+                log.warning("p%d: no arabic drawn, paint rolled back: %r",
+                            number, (blk.text or "")[:40])
     if skipped:
         left = getattr(translator, "untranslated", None)
         if left:
             left[:] = [t for t in left if _skip_key(t) not in skipped]
     return img
 
+
+
+def _keep_art_ink(img, orig, paint, text_box, dark=150, pad=12):
+    """Put back the drawing a rectangular paint box cut away.
+
+    The paint box is a rectangle; the art under it is not. A box laid over a
+    bubble on a white panel also covers the bubble's outline, and a box drawn
+    around a line inside a bubble can reach the trousers behind it. Any dark
+    pixel that belongs to a stroke running out of the box is the drawing, not
+    the English line: the line's own ink ends inside its OCR box. Those pixels
+    are copied back from the untouched page. Returns how many pixels came back.
+    """
+    if orig is None:
+        return 0
+    W, H = img.size
+    x0, y0, x1, y1 = [int(v) for v in paint]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return 0
+    wx0, wy0 = max(0, x0 - pad), max(0, y0 - pad)
+    wx1, wy1 = min(W, x1 + pad), min(H, y1 + pad)
+    if ndimage is None:
+        return 0
+    a = np.asarray(orig.crop((wx0, wy0, wx1, wy1)).convert("L"))
+    ink = a < dark
+    lab, n = ndimage.label(ink)
+    if not n:
+        return 0
+    edge = np.zeros(n + 1, dtype=bool)
+    for side in (lab[0, :], lab[-1, :], lab[:, 0], lab[:, -1]):
+        edge[np.unique(side)] = True
+    edge[0] = False
+    keep = edge[lab]
+    if not keep.any():
+        return 0
+    # the line's own letters are inside its box: they stay painted out
+    tx0, ty0, tx1, ty1 = [int(v) for v in text_box]
+    ix0, iy0 = max(0, tx0 - 2 - wx0), max(0, ty0 - 2 - wy0)
+    ix1, iy1 = min(wx1 - wx0, tx1 + 2 - wx0), min(wy1 - wy0, ty1 + 2 - wy0)
+    if ix1 > ix0 and iy1 > iy0:
+        keep[iy0:iy1, ix0:ix1] = False
+    # only the part the paint box actually took
+    box = np.zeros_like(keep)
+    box[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0] = True
+    keep &= box
+    if not keep.any():
+        return 0
+    src = orig.crop((wx0, wy0, wx1, wy1))
+    dst = img.crop((wx0, wy0, wx1, wy1))
+    dst.paste(src, (0, 0), Image.fromarray((keep * 255).astype("uint8")))
+    img.paste(dst, (wx0, wy0))
+    return int(keep.sum())
+
+
+def _rollback_paint(img, orig, paint, keep=()):
+    """Take a paint box back to the untouched page when nothing was drawn in it.
+
+    A block the model answered but the renderer could not fit leaves its paint
+    behind and no Arabic: that is a white hole in the drawing (chapter 25 page 8
+    had one over a character's trousers). The part another line's Arabic already
+    covers is left alone.
+    """
+    if orig is None:
+        return False
+    W, H = img.size
+    x0, y0, x1, y1 = [int(v) for v in paint]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        return False
+    src = orig.crop((x0, y0, x1, y1))
+    dst = img.crop((x0, y0, x1, y1))
+    mask = Image.new("L", (x1 - x0, y1 - y0), 255)
+    for (a0, b0, a1, b1) in keep:
+        ox0, oy0 = max(a0, x0) - x0, max(b0, y0) - y0
+        ox1, oy1 = min(a1, x1) - x0, min(b1, y1) - y0
+        if ox1 > ox0 and oy1 > oy0:
+            mask.paste(0, (ox0, oy0, ox1, oy1))
+    dst.paste(src, (0, 0), mask)
+    img.paste(dst, (x0, y0))
+    return True
 
 def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
     """Letter the bubbles the first pass never read.
