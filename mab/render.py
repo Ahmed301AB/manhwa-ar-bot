@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import numpy as np
 import re
 from functools import lru_cache
 
@@ -304,6 +305,18 @@ def draw_arabic(
     draw = ImageDraw.Draw(img)
     luma = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
     fill = (18, 18, 18) if luma > 120 else (245, 245, 245)
+    # the ink follows the paper the text is actually going onto, not the colour
+    # the caller guessed: a dark value handed in for a white bubble drew white
+    # Arabic on white (chapter 25, page 2) and the line was invisible
+    try:
+        _patch = np.asarray(img.crop((x0, y0, x1, y1)).convert("L"))
+        _light = float((_patch > 200).mean()) if _patch.size else 0.0
+        if _light >= 0.35:
+            fill = (18, 18, 18)
+        elif _light <= 0.15:
+            fill = (245, 245, 245)
+    except Exception:  # noqa: BLE001 - the colour guess above still stands
+        pass
     fitted = fit(draw, text, font_path, box_w, box_h, min_size=6)
     if fitted is None:
         # still too long: drop words from the end rather than spill over the art
