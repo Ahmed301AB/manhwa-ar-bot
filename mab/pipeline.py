@@ -739,8 +739,14 @@ def _note_left(rep, number, blk, why: str, ground, in_bubble: bool) -> None:
     text = (blk.text or "").strip()
     if not text:
         return
-    if ground is None and not in_bubble:
-        return                       # a sign, an SFX, lettering on the art
+    if not in_bubble:
+        # Dialogue lives in a bubble. A block outside every bubble on the page is
+        # lettering on the drawing, a Korean sound effect, or a scanlation credit
+        # block, and OCR reads all three as English scraps: "The ee The pe" off
+        # the censor boxes on page 12 of chapter 25, "athe" off a face on page
+        # 24, "Beto All4t REBEL..." off the credits on page 29. Left as drawn and
+        # not counted, or every chapter of this book fails on the art.
+        return
     if not (_plausible_english(text) or text.lower().strip(" .!?…") in _ONE_WORD_LINES):
         return
     if ocr.is_credit_or_link(text):
@@ -749,7 +755,8 @@ def _note_left(rep, number, blk, why: str, ground, in_bubble: bool) -> None:
 
 
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
-                   paint_boxes=None, orig=None, bubbles=None, force=False):
+                   paint_boxes=None, orig=None, bubbles=None, force=False,
+                   grounds=None):
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
@@ -938,7 +945,21 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             rep.skipped_no_bubble += 1
             log.info("too small to letter legibly, left as drawn: %r", (blk.text or "")[:40])
             continue
-        covered = bubble.cover(img, blk, strict=True)
+        covered = None
+        if orig is not None:
+            # The whole bubble first: its interior painted solid in its own paper
+            # colour, so the name above the line the OCR read, the tail under it
+            # and the ghost beside it all go before the Arabic is drawn.
+            covered = bubble.repaint_interior(
+                img, blk, avoid=painted, in_bubble=bool(in_bubble),
+                others=[b.box for b in blocks if b is not blk],
+            )
+            if covered is not None:
+                log.info("repaint p%d the whole bubble interior", number)
+                if grounds is not None:
+                    grounds.append(covered[3])
+        if covered is None:
+            covered = bubble.cover(img, blk, strict=True)
         if covered is None:
             # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
             rep.skipped_no_bubble += 1
@@ -1197,7 +1218,8 @@ def _clusters(mask, cell: int = 40, minpx: int = 300) -> list:
     return sorted(found, key=lambda r: -r[4])
 
 
-def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | None = None) -> list:
+def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | None = None,
+               grounds: list | None = None) -> list:
     """Ink that was there before and is gone now, reported by box.
 
     A bubble's English is meant to go. The artist's drawing and lettering are
@@ -1232,6 +1254,11 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | 
         for blk in blocks:
             bx0, by0, bx1, by1 = blk.box
             lettering[max(0, by0 - 10) : min(H, by1 + 10), max(0, bx0 - 10) : min(W, bx1 + 10)] = True
+        # A bubble whose interior was repainted on purpose: every letter inside it
+        # is meant to go, read or not, so the ink that disappeared there is the
+        # erasure we asked for and not damage to the drawing.
+        for (gx0, gy0, gx1, gy1) in grounds or ():
+            lettering[max(0, gy0) : min(H, gy1), max(0, gx0) : min(W, gx1)] = True
         inside = lost & allowed & ~lettering
         found += [(b[0], b[1], b[2], b[3], b[4], "lost-inbox") for b in _clusters(inside, minpx=120)]
     return sorted(found, key=lambda r: -r[4])
@@ -1927,10 +1954,13 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     log.info("page %d blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
     painted: list[tuple[int, int, int, int]] = []
     paint_boxes: list[tuple[int, int, int, int]] = []
+    # bubbles whose whole interior was repainted: the ink that went from inside
+    # them was meant to go, so it is not counted as damage to the drawing
+    grounds: list[tuple[int, int, int, int]] = []
     _t2 = time.time()
     bubbles = _bubble_regions(img_orig) if cfg.provider != "none" else None
     img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes,
-                         orig=img_orig, bubbles=bubbles)
+                         orig=img_orig, bubbles=bubbles, grounds=grounds)
     if cfg.provider != "none":
         inner = _interior_blocks(img_orig, cfg, painted, img, regions=bubbles)
         if inner:
@@ -1940,7 +1970,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             rep.blocks += len(inner)
             log.info("page %d interior blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in inner])
             img = _letter_blocks(img, inner, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=bubbles)
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + inner
     if cfg.provider != "none":
         extra = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
@@ -1949,7 +1979,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             rep.blocks += len(extra)
             log.info("page %d missed blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in extra])
             img = _letter_blocks(img, extra, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=bubbles)
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + extra
     if cfg.provider != "none":
         # nothing hand-typed for one chapter: whatever Latin is still inside a
@@ -1982,7 +2012,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # on purpose stays lettered, and only a pass that painted somewhere it
         # never claimed is undone.
         for (x0, y0, x1, y1, px, kind) in [
-            c for c in _ink_check(img_orig, img, paint_boxes, blocks)
+            c for c in _ink_check(img_orig, img, paint_boxes, blocks, grounds)
             if c[4] >= 1500 and c[5] == "lost"
         ]:
             pad = 6
@@ -1992,7 +2022,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             log.warning("HEAL p%d box=%s px=%d kind=%s restored from the source",
                         number, box, px, kind)
             rep.notes.append(f"ص{number}: رجع الرسم زي ما كان عند {box} ({px}px)")
-        for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes, blocks):
+        for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes, blocks, grounds):
             rep.ink_damage.append(f"p{number}: {kind} lost at ({x0},{y0})-({x1},{y1}) {px}px")
             log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d kind=%s",
                         number, x0, y0, x1, y1, px, kind)

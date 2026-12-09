@@ -601,3 +601,225 @@ def debug_overlay(img: Image.Image, boxes: list[tuple[int, int, int, int]]) -> I
     for b in boxes:
         d.rectangle(b, outline=(255, 0, 0), width=3)
     return out
+
+
+# --------------------------------------------------------------------------
+# The whole bubble, not just the line the OCR read
+#
+# Painting only the row spans of the lettering the OCR found leaves everything
+# it did not read still on the page: the name on the line above its box, the
+# tail of the last line under it, the ghost of a stroke beside it. A bubble is a
+# closed light area with the lettering inside it, so the unit to paint is the
+# bubble's own interior: the light area the lettering's paper belongs to, with
+# the lettering's holes filled in, painted solid in the bubble's own colour
+# before any Arabic goes in. The bubble's outline is never part of that area -
+# the outline belongs to the drawing outside it - so the paint cannot eat it.
+GROW = (1, 2, 4, 8)    # window growth, as multiples of the box padding
+FINE_DIM = 340         # the interior is worked out at this scale rather than
+                       # 220: two bubbles that touch are separated by a thin
+                       # outline, and a coarser read blurs it into one region
+MAX_INTERIOR = 8       # times the text box's area; a bubble holds lettering,
+                       # a panel holds a drawing, and a drawing must not be
+                       # painted out
+MAX_EDGE_INTERIOR = 14 # the same for a bubble the page edge cuts through
+
+
+def _components(light: np.ndarray):
+    return ndimage.label(light, structure=np.ones((3, 3), bool))
+
+
+def _border_sides(mask: np.ndarray, win, W: int, H: int):
+    """(open sides, page sides) the region runs into.
+
+    A region that reaches a side of the window that is not the page edge is not
+    enclosed: the flood found a gap in the bubble's outline, or the bubble is
+    bigger than the window. Either way the window has to grow.
+    """
+    open_sides, page_sides = [], []
+    if mask[0, :].any():
+        (page_sides if win[1] <= 1 else open_sides).append("top")
+    if mask[-1, :].any():
+        (page_sides if win[3] >= H - 1 else open_sides).append("bottom")
+    if mask[:, 0].any():
+        (page_sides if win[0] <= 1 else open_sides).append("left")
+    if mask[:, -1].any():
+        (page_sides if win[2] >= W - 1 else open_sides).append("right")
+    return open_sides, page_sides
+
+
+def interior(img: Image.Image, box: tuple[int, int, int, int], pad=(0.30, 0.45),
+             in_bubble: bool = False):
+    """The inside of the bubble this block sits in.
+
+    Returns (win, small, arr, blk, inner, colour) or None. `inner` is the
+    interior at the window's working scale: the light area the block's own paper
+    belongs to, holes filled, the bubble's outline left out.
+    """
+    W, H = img.size
+    x0, y0, x1, y1 = (int(v) for v in box)
+    bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+    area = bw * bh
+    edge_case = None
+    for k in GROW:
+        px = max(14, int(pad[0] * bw * k))
+        py = max(14, int(pad[1] * bh * k))
+        win = (max(0, x0 - px), max(0, y0 - py), min(W, x1 + px), min(H, y1 + py))
+        cw, ch = win[2] - win[0], win[3] - win[1]
+        if cw < 24 or ch < 24:
+            continue
+        scale = max(1.0, max(cw, ch) / FINE_DIM)
+        crop = img.crop(win)
+        small = crop.resize((max(1, int(cw / scale)), max(1, int(ch / scale))), Image.BILINEAR)
+        arr = np.asarray(small).astype(np.int16)
+        gray = arr.mean(axis=2)
+        sat = arr.max(axis=2) - arr.min(axis=2)
+        light = (gray > LIGHT) & (sat < MAX_SAT)
+        if not light.any():
+            continue
+        sw, sh = small.size
+        blk = (int((x0 - win[0]) / scale), int((y0 - win[1]) / scale),
+               int((x1 - win[0]) / scale), int((y1 - win[1]) / scale))
+        blk = (max(0, min(sw - 1, blk[0])), max(0, min(sh - 1, blk[1])),
+               max(1, min(sw, blk[2])), max(1, min(sh, blk[3])))
+        lab, n = _components(light)
+        if not n:
+            continue
+        # the bubble is the light area the block's own paper belongs to: the gaps
+        # between its letters are part of the bubble, and no other light area on
+        # the page holds as many of them. Seeding on the nearest light pixel
+        # lands inside the counter of an "O" as often as in the bubble, and a
+        # seed on the page's own paper hands back the whole page.
+        inside = lab[blk[1] : blk[3], blk[0] : blk[2]]
+        ids, counts = np.unique(inside[inside > 0], return_counts=True)
+        if not len(ids):
+            # the box is lettering all the way to its edges: look just outside it
+            g = max(4, int(0.25 * min(blk[2] - blk[0], blk[3] - blk[1])))
+            gb = (max(0, blk[0] - g), max(0, blk[1] - g), min(sw, blk[2] + g), min(sh, blk[3] + g))
+            inside = lab[gb[1] : gb[3], gb[0] : gb[2]]
+            ids, counts = np.unique(inside[inside > 0], return_counts=True)
+        if not len(ids):
+            continue
+        order = [int(i) for i, _c in sorted(zip(ids.tolist(), counts.tolist()),
+                                            key=lambda t: -t[1])]
+        sizes = np.bincount(lab.ravel())
+        reach = None
+        for rid in order[:3]:
+            cand = lab == rid
+            if int(cand.sum()) >= 0.10 * area:
+                reach = cand
+                break
+        if reach is None:
+            continue
+        open_sides, page_sides = _border_sides(reach, win, W, H)
+        if open_sides:
+            continue            # not enclosed here: grow the window and look again
+        inner = ndimage.binary_fill_holes(reach)
+        n_in = int(inner.sum())
+        ys, xs = np.nonzero(inner)
+        if not n_in or not len(ys):
+            continue
+        r_area = (xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1)
+        compact = n_in / float(max(1, r_area))
+        box_mask = np.zeros_like(inner)
+        box_mask[blk[1] : blk[3], blk[0] : blk[2]] = True
+        b_area = max(1, int(box_mask.sum()))
+        holds = float((inner & box_mask).sum()) / b_area
+        if compact < 0.45 or holds < 0.90:
+            continue
+        if page_sides:
+            # the bubble's outline runs off the page: the page edge is a wall,
+            # and the shape still has to be a bubble the block sits inside, not
+            # a lit face or a white panel that happens to hold the block
+            if not in_bubble or compact > 0.90 or n_in > MAX_EDGE_INTERIOR * area:
+                continue
+        elif n_in > MAX_INTERIOR * area:
+            continue
+        vals = arr[inner]
+        bright = vals[vals.mean(axis=1) > 200]
+        base = bright if len(bright) > max(0.5 * len(vals), 12) else vals
+        colour = tuple(int(v) for v in np.median(base, axis=0))
+        entry = (win, small, arr, blk, inner, colour)
+        if not page_sides:
+            return entry        # closed by the bubble's own outline
+        edge_case = entry
+    return edge_case
+
+
+def repaint_interior(img: Image.Image, block, avoid=(), in_bubble: bool = False, others=()):
+    """Paint the whole inside of the bubble this block sits in.
+
+    Returns (image, box_for_arabic, background_colour, paint_box), or None when
+    the block is not sitting in a bubble whose interior can be established; the
+    caller then falls back to the line-by-line cover.
+
+    `others` are the page's other text blocks: a light area that holds one of
+    them too is not this block's bubble (two bubbles whose outlines touch, or a
+    bubble that opens into a white panel), and painting it would erase a line
+    that is about to be lettered on its own.
+    """
+    got = interior(img, block.box, in_bubble=in_bubble)
+    if got is None:
+        return None
+    win, small, arr, blk, inner, colour = got
+    W, H = img.size
+    cw, ch = win[2] - win[0], win[3] - win[1]
+    mask = np.asarray(
+        Image.fromarray((inner * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
+    ) > 0
+    # one pixel of the bubble's own shading at the rim, and never the page edge
+    mask = ndimage.binary_erosion(mask, iterations=1)
+    for e in (0, 1):
+        if win[1] + e <= 1:
+            mask[e, :] = False
+        if win[3] - 1 - e >= H - 1:
+            mask[ch - 1 - e, :] = False
+        if win[0] + e <= 1:
+            mask[:, e] = False
+        if win[2] - 1 - e >= W - 1:
+            mask[:, cw - 1 - e] = False
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return None
+    paint = (win[0] + int(xs.min()), win[1] + int(ys.min()),
+             win[0] + int(xs.max()) + 1, win[1] + int(ys.max()) + 1)
+    # never repaint a bubble that already carries Arabic: a second interior
+    # would paint over the words drawn there
+    p_area = float(mask.sum())
+    for (ax0, ay0, ax1, ay1) in avoid:
+        sub = mask[max(0, ay0 - win[1]) : max(0, min(ch, ay1 - win[1])),
+                   max(0, ax0 - win[0]) : max(0, min(cw, ax1 - win[0]))]
+        if sub.size and sub.sum() > 0.02 * p_area:
+            return None
+    for (ox0, oy0, ox1, oy1) in others:
+        if (ox1 - ox0) * (oy1 - oy0) < 400:
+            continue
+        sub = mask[max(0, oy0 - win[1]) : max(0, min(ch, oy1 - win[1])),
+                   max(0, ox0 - win[0]) : max(0, min(cw, ox1 - win[0]))]
+        if sub.size and sub.sum() > 0.15 * max(1, (ox1 - ox0) * (oy1 - oy0)):
+            return None
+    # the text block's own box is painted whatever the flood found, so a line
+    # hanging over the rim of its bubble is still covered
+    bx0, by0 = max(0, blk[0] - 1), max(0, blk[1] - 1)
+    bx1, by1 = min(cw, blk[2] + 1), min(ch, blk[3] + 1)
+    if bx1 > bx0 and by1 > by0:
+        mask[by0:by1, bx0:bx1] = True
+    m = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.0))
+    soft = img.crop(win).filter(ImageFilter.GaussianBlur(max(6, min(cw, ch) // 10)))
+    if sum(colour) / 3 > 150:      # a light bubble reads as a clean white bubble
+        colour = tuple(min(255, int(c * 0.25 + 255 * 0.75)) for c in colour)
+    solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
+    out = img.copy()
+    out.paste(solid, (win[0], win[1]), m)
+    # the Arabic goes where the English was, with room to fill the bubble, and
+    # never outside what was painted
+    bw, bh = max(1, block.box[2] - block.box[0]), max(1, block.box[3] - block.box[1])
+    inset = max(3, int(0.06 * min(paint[2] - paint[0], paint[3] - paint[1])))
+    ib = (paint[0] + inset, paint[1] + inset, paint[2] - inset, paint[3] - inset)
+    x0, y0, x1, y1 = block.box
+    tb = (max(ib[0], x0 - int(0.30 * bw)), max(ib[1], y0 - int(0.45 * bh)),
+          min(ib[2], x1 + int(0.30 * bw)), min(ib[3], y1 + int(0.45 * bh)))
+    if tb[2] - tb[0] < 24 or tb[3] - tb[1] < 14:
+        tb = ib
+    if tb[2] - tb[0] < 20 or tb[3] - tb[1] < 12:
+        return None
+    return out, tb, colour, paint
