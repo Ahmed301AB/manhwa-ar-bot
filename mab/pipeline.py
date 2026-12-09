@@ -958,6 +958,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 log.info("repaint p%d the whole bubble interior", number)
                 if grounds is not None:
                     grounds.append(covered[3])
+            else:
+                # the page report has to say which lines fell back, so a reader
+                # can look at exactly those bubbles
+                log.info("repaint p%d refused, line-by-line cover instead: %r",
+                         number, (blk.text or "")[:40])
         if covered is None:
             covered = bubble.cover(img, blk, strict=True)
         if covered is None:
