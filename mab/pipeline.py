@@ -160,7 +160,54 @@ def _light_panel(orig: Image.Image, box) -> bool:
     return 0.005 <= ink <= 0.45
 
 
-def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
+def _caption_shaped(img: Image.Image, box) -> bool:
+    """True when a block sits in a rectangle of paper: a caption, not art.
+
+    The gate stops failing a chapter on OCR spray from the drawing ("The ee The
+    pe" off the censor boxes of chapter 25 page 12, "athe" off a face on page
+    24), but a caption is lettering a reader sees, so it still has to fail. A
+    caption gives itself away: a solid rectangle of paper holding the words. An
+    oval bubble, a jacket sleeve or a Korean sound effect does not.
+    """
+    if ndimage is None:
+        return False
+    x0, y0, x1, y1 = (int(v) for v in box)
+    W, H = img.size
+    x0, y0 = max(0, x0 - 4), max(0, y0 - 4)
+    x1, y1 = min(W, x1 + 4), min(H, y1 + 4)
+    if x1 - x0 < 30 or y1 - y0 < 18:
+        return False
+    a = np.asarray(img.crop((x0, y0, x1, y1)).convert("L")).astype(int)
+    light = a > 200
+    if light.mean() < 0.45:
+        return False                 # the words sit on art, not on paper
+    lab, n = ndimage.label(light)
+    if not n:
+        return False
+    sizes = np.bincount(lab.ravel())
+    sizes[0] = 0
+    big = int(sizes.argmax())
+    if big == 0:
+        return False
+    m = lab == big
+    ys, xs = np.nonzero(m)
+    by0, by1, bx0, bx1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    bw = int(bx1 - bx0)
+    bh = int(by1 - by0)
+    if sizes[big] < 0.80 * bw * bh or bw * bh < 0.55 * a.size:
+        return False                 # not a filled rectangle of paper
+    # an oval bubble and a jacket sleeve both leave their corners unpainted;
+    # a caption is the shape that fills all four (chapter 25: the caption box
+    # of page 24 measures 0.85 fill and four light corners, its bubbles 0.62
+    # fill and four dark ones)
+    cw, ch = max(1, int(bw * 0.15)), max(1, int(bh * 0.15))
+    sub = m[by0:by1, bx0:bx1]
+    corners = (sub[:ch, :cw].mean(), sub[:ch, -cw:].mean(),
+               sub[-ch:, :cw].mean(), sub[-ch:, -cw:].mean())
+    return min(corners) >= 0.60
+
+
+def _latin_leftovers(img: Image.Image, cfg, number: int = 0) -> list[str]:
     """English still readable inside a bubble or a lettering panel.
 
     The old check OCRed the whole page, so it could not tell a bubble from a shop
@@ -225,6 +272,18 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
             inside = bubble.panel_kind(img, blk.box) is not None
         if not inside:
             inside = _light_panel(img, blk.box)
+        if not inside:
+            # Latin that sits on the drawing, a sound effect or a credit strip is
+            # OCR spray: it read as English and failed every chapter ("The ee The
+            # pe", "athe"). A caption is the exception, and it is the one shape
+            # that cannot be mistaken for art: a paper rectangle of three words
+            # or more.
+            if len(toks) >= 3 and _caption_shaped(img, blk.box):
+                out.append(text)
+            else:
+                log.info("p%d: latin outside lettering ground, logged only: %r",
+                         number, text[:60])
+            continue
         if inside:
             if not strict:
                 # overlapping a bubble is not enough on its own: the block also
@@ -2457,7 +2516,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     if cfg.provider != "none":
         # a dry run letters nothing on purpose, so its pages are expected to be
         # English: only a run that was supposed to letter them is judged
-        for t in _latin_leftovers(img, cfg):
+        for t in _latin_leftovers(img, cfg, number):
             rep.leftover_english.append(f"p{number}: {t}")
     if debug_dir:
         debug_dir.mkdir(parents=True, exist_ok=True)
