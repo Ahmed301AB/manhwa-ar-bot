@@ -84,6 +84,41 @@ def leftover_english(img: Image.Image, cfg) -> list[str]:
     return out
 
 
+def _light_panel(orig: Image.Image, box) -> bool:
+    """True when the box's ink sits in a light area that fills a fair part of it.
+
+    panel_kind measures the ring around the box, so a bubble whose OCR box was
+    stretched across a dark page came back as no ground at all, and both the
+    lettering and the gate then skipped it. Page 3 of chapter 25 kept "GACK!
+    GACK! ALICIA! STELLA! JENNY! SAVE ME!" in English inside a white bubble for
+    exactly that reason. This looks inside the box instead of around it.
+    """
+    W, H = orig.size
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 20 or y1 - y0 < 12 or ndimage is None:
+        return False
+    a = np.asarray(orig.crop((x0, y0, x1, y1)).convert("L")).astype(int)
+    if a.size < 400:
+        return False
+    light = a > 195
+    if light.mean() < 0.12:
+        return False
+    lab, n = ndimage.label(light)
+    if not n:
+        return False
+    sizes = np.bincount(lab.ravel())
+    sizes[0] = 0
+    big = int(sizes.argmax())
+    if big == 0 or sizes[big] < 0.12 * a.size:
+        return False
+    ys, xs = np.nonzero(lab == big)
+    sub = a[ys.min(): ys.max() + 1, xs.min(): xs.max() + 1]
+    ink = float((sub < 120).mean())
+    return 0.005 <= ink <= 0.45
+
+
 def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
     """English still readable inside a bubble or a lettering panel.
 
@@ -96,7 +131,12 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
     out = []
     for blk in ocr.find_blocks(img, cfg):
         text = (blk.text or "").strip()
-        if blk.conf < 80 or not text:
+        # Hand lettering reads at 40-75 on this art: the old cut at 80 kept the
+        # gate blind to "GACK! GACK! ALICIA! STELLA! JENNY! SAVE ME!" (conf 62)
+        # while it sat in English in a white bubble. A shaky read still counts
+        # when it is made of words; the caps test below is what keeps Arabic
+        # lettering, read as latin junk, out of this list.
+        if blk.conf < 45 or not text:
             continue
         # Tesseract reading Arabic lettering produces latin-looking junk
         # ("lets Jasll aula qc jo"), so a block only counts as English when it
@@ -104,13 +144,33 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
         # Arabic line has ever come back that way.
         toks = [t for t in re.split(r"\s+", text) if t]
         caps = [t for t in toks if re.fullmatch(r"[A-Z][A-Z'’,.\-!?]*", t)]
-        if len(toks) < 1 or len(caps) < max(1, len(toks) - 1):
+        # Half the tokens, not all of them but one: hand lettering read through
+        # a scan picks up junk among the words ("wie HET i GACK! GACK! ALICIA!
+        # STELLAL Vit on JENNY! GAVE MEL") and the near-total rule threw the
+        # whole line away, which left it out of the gate while a reader could
+        # still see it in the bubble.
+        need = 1 if len(toks) == 1 else max(2, int(0.5 * len(toks)))
+        if len(toks) < 1 or len(caps) < need:
             continue
         if len("".join(caps)) < 3:
+            continue
+        if blk.conf < 80:
+            # a shaky read only counts when it is clearly a line of words: three
+            # caps tokens, or one long one. "SAN" and "SSS" came out of Arabic
+            # lettering at this confidence and would have failed a clean chapter.
+            if not _plausible_english(text):
+                continue
+            if len(caps) < 2 and max(len(t) for t in caps) < 5:
+                continue
+        # credits and site addresses sit in a band along the top and bottom edge
+        # of the page, never in a bubble: "JOIN THE SERVER" is not dialogue
+        if blk.y1 <= 0.06 * img.height or blk.y0 >= 0.94 * img.height:
             continue
         inside = bool(regions) and _inside_bubble(img, blk.box, regions)
         if not inside:
             inside = bubble.panel_kind(img, blk.box) is not None
+        if not inside:
+            inside = _light_panel(img, blk.box)
         if inside:
             out.append(text)
     return out
@@ -635,6 +695,8 @@ def _note_left(rep, number, blk, why: str, ground, in_bubble: bool) -> None:
         return                       # a sign, an SFX, lettering on the art
     if not (_plausible_english(text) or text.lower().strip(" .!?…") in _ONE_WORD_LINES):
         return
+    if ocr.is_credit_or_link(text):
+        return                       # a credit line or a site address, not dialogue
     rep.leftover_english.append(f"p{number}: {text[:60]} ({why})")
 
 
@@ -728,6 +790,12 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 ground = bubble.panel_kind(orig, blk.box)
             except Exception:  # noqa: BLE001 - never let this stop a page
                 ground = None
+            if ground is None:
+                try:
+                    if _light_panel(orig, blk.box):
+                        ground = "light"
+                except Exception:  # noqa: BLE001
+                    pass
         if cfg.provider != "none":
             # decide before touching the art: a block we will not letter must be
             # left exactly as drawn, never painted over and left empty
@@ -739,20 +807,23 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if not force and orig is not None and ground is None and not _is_lettering(orig, blk.box):
-                # folds, shading or a sound effect: OCR read shapes, not words.
-                # Painting here put a white hole in the drawing with nonsense
-                # Arabic inside it, so the block is left exactly as drawn.
-                rep.skipped_sfx += 1
-                log.info("ink is not lettering, left as drawn: %r", (blk.text or "")[:40])
-                continue
+            lettering = None
+            if not force and orig is not None and ground is None:
+                lettering = _is_lettering(orig, blk.box)
+                if not lettering:
+                    # folds, shading or a sound effect: OCR read shapes, not words.
+                    # Painting here put a white hole in the drawing with nonsense
+                    # Arabic inside it, so the block is left exactly as drawn.
+                    rep.skipped_sfx += 1
+                    log.info("ink is not lettering, left as drawn: %r", (blk.text or "")[:40])
+                    continue
             # a single token inside a bubble is often the tail of a line that
             # another block already lettered ("HER!!!" under "...AND PLAY
             # WITH"), and lettering it on its own put a wrong word in the
             # bubble; only a phrase is trusted to the bubble path
             in_bubble = (bool(bubbles) and orig is not None
                          and _inside_bubble(orig, blk.box, bubbles))
-            if not force and not in_bubble and orig is not None:
+            if not force and not in_bubble and orig is not None and not lettering:
                 # not in a bubble and not on light paper: it is lettering drawn on
                 # the artwork (a face, a sign, speed lines). Painting there put
                 # Arabic on a character's face in chapter 20, so it stays as drawn.
