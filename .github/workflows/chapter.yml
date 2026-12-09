@@ -101,6 +101,9 @@ jobs:
           CLOUDFLARE2_BASE_URL: ${{ vars.CLOUDFLARE2_BASE_URL }}
           CLOUDFLARE2_MODEL: ${{ vars.CLOUDFLARE2_MODEL }}
           CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
+          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           # Cloudflare allows 300 text-generation calls a minute for this model, so
           # the provider default of 60 is the pace we want; the repository variable
           # still wins if someone needs to slow a different engine down.
@@ -125,6 +128,9 @@ jobs:
           CLOUDFLARE2_BASE_URL: ${{ vars.CLOUDFLARE2_BASE_URL }}
           CLOUDFLARE2_MODEL: ${{ vars.CLOUDFLARE2_MODEL }}
           CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
+          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           # Cloudflare allows 300 text-generation calls a minute for this model, so
           # the provider default of 60 is the pace we want; the repository variable
           # still wins if someone needs to slow a different engine down.
