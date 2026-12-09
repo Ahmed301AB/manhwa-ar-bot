@@ -881,6 +881,17 @@ class Translator:
         """
         while True:
             spec = self.pool_spec
+            # a pool that is named but has no credentials yet (a chain switched
+            # on before the second account exists) is skipped here, once, rather
+            # than failing a request per batch
+            problem = spec.problem() if spec is not None else ""
+            if problem and self._another_pool():
+                here = self.pool
+                nxt = self._retire(here)
+                if nxt is not None:
+                    log.warning("%s cannot be used (%s); the next %d line(s) go to %s",
+                                here, problem, len(texts), nxt)
+                    continue
             try:
                 return self._dispatch(texts, spec)
             except PoolSpent as exc:
