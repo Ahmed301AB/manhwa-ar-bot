@@ -350,13 +350,25 @@ class Bot:
                     f"صفحة {i} من {total} — {int(now - started)} ثانية",
                 )
 
-            if image_paths is None and self.dispatch_remote(chat_id, message_id, source):
+            if image_paths is None:
+                if self.dispatch_remote(chat_id, message_id, source):
+                    self.edit(
+                        chat_id, message_id,
+                        "⏳ الشابتر بيترجم على سيرفر أسرع (٢ كور مش ٠٫١).\n"
+                        "الشريط هيتحدّث هنا أول ما يبدأ.",
+                    )
+                    release_later = True
+                    return
+                # A chapter on this host's tenth of a CPU takes ten minutes and has
+                # ended with no PDF before. Never start it: say the hand-off failed
+                # so the first thing the reader sees is the reason, not a slow death.
+                log.error("remote dispatch failed for chat %s: not lettering locally", chat_id)
                 self.edit(
                     chat_id, message_id,
-                    "⏳ الشابتر بيترجم على سيرفر أسرع (٢ كور مش ٠٫١).\n"
-                    "الشريط هيتحدّث هنا أول ما يبدأ.",
+                    "❌ مش قادر أبعت الشابتر للسيرفر اللي بيترجم.\n"
+                    "الربط بجيتهاب مش شغال (GITHUB_DISPATCH_TOKEN أو GITHUB_REPO على Render)، "
+                    "ولازم يتظبط قبل ما الشابتر يشتغل. ابعتلي رقم الشابتر تاني بعد ما يتظبط.",
                 )
-                release_later = True
                 return
 
             rep: Report = run(
