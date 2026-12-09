@@ -223,6 +223,11 @@ _KOREAN = re.compile(r"[\uac00-\ud7a3\u3130-\u318f]")
 
 
 _ONE_WORD_LINES = {
+    # single-word bubbles are dialogue: "BUT..." sat at the top of page 12 of
+    # chapter 25 in its own white bubble and was left in English because a
+    # three-letter word was read as an OCR scrap
+    "but", "and", "so", "if", "not", "then", "too", "all", "it", "is", "me",
+    "my", "we", "us", "he", "she", "they", "them", "his", "her", "your",
     "you", "yes", "no", "why", "who", "how", "what", "when", "run", "go",
     "now", "hey", "huh", "ah", "oh", "hmm", "die", "wait", "stop", "sir",
     "god", "damn", "ugh", "ha", "hmph", "tsk", "mom", "dad", "help", "out",
@@ -938,7 +943,14 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
             rep.skipped_no_bubble += 1
             log.info("not in a bubble, left as drawn: %r", (blk.text or "")[:40])
-            _note_left(rep, number, blk, "no cover", ground, in_bubble)
+            # A block the cover refused over dark art is lettering on the
+            # drawing (SFX, a censored box, a sign), not a bubble we failed to
+            # letter: "The ee The pe" was OCR noise off the black boxes on page 12
+            # of chapter 25 and it failed the chapter. Only a refused block whose
+            # own box is mostly light paper can be a bubble with English in it.
+            _a = np.asarray(img.convert("L"))[blk.y0:blk.y1, blk.x0:blk.x1]
+            if _a.size and float((_a > 195).mean()) >= 0.45:
+                _note_left(rep, number, blk, "no cover", ground, in_bubble)
             continue
         img, box, colour, paint = covered
         if paint_boxes is not None:
