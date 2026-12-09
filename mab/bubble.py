@@ -399,7 +399,12 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         gy = max(4, int(0.40 * bh_s))
         near = np.zeros_like(light)
         near[max(0, blk[1] - gy) : min(sh, blk[3] + gy), max(0, blk[0] - gx) : min(sw, blk[2] + gx)] = True
-        fill |= _dilate(dark & near & allowed, 2)
+        # Inside a bubble's own interior every dark pixel is lettering: the bubble
+        # is plain by construction, or the flood would not have filled it. Only
+        # the pixels near the OCR box used to be painted, so a line the OCR read
+        # short kept its tail visible under the Arabic ("I GUESS I'LL" over "HAVE
+        # TO WRITE MY RESIGNATION LETTER FIRST." on page 29 of chapter 25).
+        fill |= _dilate(dark & allowed, 2)
 
     mask = Image.fromarray((fill * 255).astype(np.uint8)).resize((cw, ch), Image.NEAREST)
     # a solid core past the painted area so the blurred edge cannot fall on a
