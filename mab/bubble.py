@@ -237,9 +237,14 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # A shout bubble can hold three lines of lettering while OCR reads only
         # one, so the window has to reach the rest of the bubble or the leftover
         # English shows under the Arabic.
-        m = max(12, int(0.30 * bw_s))
-        my = max(12, int(0.45 * bh_s))
-        clip = (max(0, blk[0] - m), max(0, blk[1] - my), min(sw, blk[2] + m), min(sh, blk[3] + my))
+        # Paint the bubble the flood found, not a rectangle around the OCR box.
+        # OCR often reads one line of a two-line bubble, and the second line sat
+        # outside the old clip: page 3 of chapter 25 kept "GH..." under the
+        # Arabic and page 12 kept "BU..." for exactly that reason. The flood
+        # stops at the bubble's own outline, so following it cannot reach the art
+        # around the bubble.
+        _ys, _xs = np.where(reach)
+        clip = (int(_xs.min()), int(_ys.min()), int(_xs.max()) + 1, int(_ys.max()) + 1)
         local = np.zeros_like(reach)
         local[clip[1] : clip[3], clip[0] : clip[2]] = reach[clip[1] : clip[3], clip[0] : clip[2]]
         if False:
