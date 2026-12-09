@@ -754,6 +754,16 @@ def _note_left(rep, number, blk, why: str, ground, in_bubble: bool) -> None:
     rep.leftover_english.append(f"p{number}: {text[:60]} ({why})")
 
 
+def _skip_key(text: str) -> str:
+    return " ".join((text or "").split()).lower()
+
+
+def _skip_text(bucket: set, text: str) -> None:
+    key = _skip_key(text)
+    if key:
+        bucket.add(key)
+
+
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                    paint_boxes=None, orig=None, bubbles=None, force=False,
                    grounds=None):
@@ -769,6 +779,15 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # drawn and no PDF written.
         keep = []
         for b in blocks:
+            # A bubble that already carries Arabic is read again by the later
+            # passes, and the re-read is a garbled copy of the line that was
+            # lettered: asking the model for it, and failing, failed the chapter
+            # on "DON'T KNOW HAT HAPPENED BUT, HERE" after the same line had
+            # already been lettered on page 12.
+            if painted and _covered_by_paint(b.box, painted):
+                rep.skipped_no_bubble += 1
+                log.info("already lettered, not asked again: %r", (b.text or "")[:40])
+                continue
             if (b.y1 - b.y0) < 24 or (b.x1 - b.x0) < 34:
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (b.text or "")[:40])
@@ -826,6 +845,9 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # the biggest block wins a bubble: OCR sometimes splits one bubble into a
     # main block plus a sliver, and lettering both would put a smear of tiny text
     # under the real translation
+    # lines left as drawn because their bubble is already lettered: the model
+    # may have failed them, and that failure is not a missing translation
+    skipped: set[str] = set()
     order = sorted(range(len(blocks)),
                    key=lambda i: -((blocks[i].x1 - blocks[i].x0) * (blocks[i].y1 - blocks[i].y0)))
     jobs = []
@@ -839,6 +861,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if not force and _covered_by_paint(blk.box, painted):
             rep.skipped_no_bubble += 1
             log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
+            _skip_text(skipped, blk.text)
             continue
         if not force and _stray_digit(ar, blk.text):
             rep.skipped_sfx += 1
@@ -848,6 +871,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if not force and _overlaps_painted(blk.box, painted):
             rep.skipped_no_bubble += 1
             log.info("overlaps a line already lettered, left as drawn: %r", (blk.text or "")[:40])
+            _skip_text(skipped, blk.text)
             continue
         # what the lettering is drawn on: a light bubble or box, or a black
         # narration panel with white letters. Both are lettering ground; artwork
@@ -1011,6 +1035,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
+    if skipped:
+        left = getattr(translator, "untranslated", None)
+        if left:
+            left[:] = [t for t in left if _skip_key(t) not in skipped]
     return img
 
 
