@@ -214,6 +214,7 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
         if blk.y1 <= 0.06 * img.height or blk.y0 >= 0.94 * img.height:
             continue
         inside = bool(regions) and _inside_bubble(img, blk.box, regions)
+        strict = inside
         if not inside and regions:
             # the strict test needs the box wholly inside a bubble, so a bubble
             # with a tail or a rounded corner lost its line and the chapter
@@ -225,6 +226,15 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
         if not inside:
             inside = _light_panel(img, blk.box)
         if inside:
+            if not strict:
+                # overlapping a bubble is not enough on its own: the block also
+                # has to sit on paper. Lettering drawn on the art is not
+                # dialogue and cannot be lettered without painting the drawing:
+                # a guard's "SECURITY" on his jacket, "COMPLETED MBA AT 17."
+                # over a scene, the Korean sound effects on their censor boxes.
+                _g = np.asarray(img.convert("L")).astype(np.int16)[blk.y0:blk.y1, blk.x0:blk.x1]
+                if _g.size == 0 or float((_g > 200).mean()) < 0.50:
+                    continue
             out.append(text)
     return out
 
