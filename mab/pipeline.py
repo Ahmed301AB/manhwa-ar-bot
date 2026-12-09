@@ -765,6 +765,15 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (b.text or "")[:40])
                 continue
+            # A credit banner is not dialogue, and this check used to run only on
+            # the first pass's list. The second pass re-reads the original page,
+            # reads the banner again and lettered it: on page 29 of chapter 25
+            # "READ ON ARVENCOMICS.COM" was painted with the banner's whole
+            # 800-pixel-wide box and took 25,244 pixels of the drawing with it.
+            if ocr.is_credit_or_link(b.text or ""):
+                rep.skipped_credit += 1
+                log.info("credit banner or link, left as drawn: %r", (b.text or "")[:40])
+                continue
             if orig is not None:
                 try:
                     _g = bubble.panel_kind(orig, b.box)
@@ -1956,7 +1965,14 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # pass misjudged it. Small nibbles (a bubble's own outline) stay as they
         # are; only a real wipe is restored, and the English it puts back is
         # then reported by the leftover check like any other.
-        for (x0, y0, x1, y1, px, kind) in [c for c in _ink_check(img_orig, img, paint_boxes, blocks) if c[4] >= 1500]:
+        # Only ink lost outside every accepted block's box is restored: a box a
+        # block claimed is the block's to repaint, so a bubble that was lettered
+        # on purpose stays lettered, and only a pass that painted somewhere it
+        # never claimed is undone.
+        for (x0, y0, x1, y1, px, kind) in [
+            c for c in _ink_check(img_orig, img, paint_boxes, blocks)
+            if c[4] >= 1500 and c[5] == "lost"
+        ]:
             pad = 6
             box = (max(0, x0 - pad), max(0, y0 - pad),
                    min(img.width, x1 + pad), min(img.height, y1 + pad))
