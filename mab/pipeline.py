@@ -144,11 +144,7 @@ def _light_panel(orig: Image.Image, box) -> bool:
     if a.size < 400:
         return False
     light = a > 195
-    # A block on artwork can have a small light patch in it (a highlight, a
-    # window, a piece of paper) and granting it lettering ground let the paint
-    # cover the drawing: page 8 lost 25,133 pixels that way. A bubble is mostly
-    # light and the light is what the block's middle sits in.
-    if light.mean() < 0.30:
+    if light.mean() < 0.12:
         return False
     lab, n = ndimage.label(light)
     if not n:
@@ -156,10 +152,7 @@ def _light_panel(orig: Image.Image, box) -> bool:
     sizes = np.bincount(lab.ravel())
     sizes[0] = 0
     big = int(sizes.argmax())
-    if big == 0 or sizes[big] < 0.25 * a.size:
-        return False
-    _cy, _cx = a.shape[0] // 2, a.shape[1] // 2
-    if not light[_cy, _cx]:
+    if big == 0 or sizes[big] < 0.12 * a.size:
         return False
     ys, xs = np.nonzero(lab == big)
     sub = a[ys.min(): ys.max() + 1, xs.min(): xs.max() + 1]
