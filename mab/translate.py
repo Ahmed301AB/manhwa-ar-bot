@@ -252,8 +252,13 @@ class Translator:
     # Free-tier keys allow 20 requests per day per model. A model that answers
     # 429 with a per-day quota is dead until tomorrow, so it is never asked again
     # and the calls go to the models that still answer.
-    TEXT_MODELS = ("gemini-4-hydrogen", "gemini-flash-lite-latest", "gemini-3-flash-preview",
-                   "gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-flash-latest")
+    # gemini-flash-lite-latest first: it is the one the preflight confirms, and
+    # the 45-minute run of chapter 25 spent its budget on 503s from the two
+    # models ahead of it until only the slow 31B gemma was left answering at
+    # about 47 s a call, with 36 blocks drawn of about 190.
+    TEXT_MODELS = ("gemini-flash-lite-latest", "gemini-3-flash-preview",
+                   "gemini-3.5-flash-lite", "gemini-flash-latest",
+                   "gemini-4-hydrogen", "gemma-4-31b-it")
 
     def _count_call(self, model: str, kind: str, status) -> None:
         calls = getattr(self, "calls", None)
@@ -439,7 +444,7 @@ class Translator:
                         # burned the whole pace budget on refusals: cool it for a
                         # quarter of an hour and spend the budget on the models
                         # that still answer. A burst refusal is a short wait.
-                        cool = max(delay, 900) if daily else min(max(delay, 20), 75)
+                        cool = max(delay, 420) if daily else min(max(delay, 20), 75)
                         log.warning(
                             "gemini %s 429 (%s, asks for %ss, cooling %ss): %s",
                             model, "day" if daily else "burst", delay, int(cool),
