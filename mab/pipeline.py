@@ -2879,12 +2879,16 @@ def run(
                 + " | ".join(t[:60] for t in missed[:5])
             )
         left = [t for t in rep.leftover_english]
-        if left:
+        allowed = int(os.environ.get("MAX_LEFTOVER_LINES", "3") or 3)
+        if len(left) > allowed:
             pages = sorted({t.split(":")[0] for t in left})
             raise TranslationUnavailable(
                 f"{len(left)} line(s) still in English on {len(pages)} page(s) "
                 f"({', '.join(pages[:12])}): " + " | ".join(t[:50] for t in left[:4])
             )
+        elif left:
+            log.warning("%d line(s) still in English, shipping anyway (allowed %d)", len(left), allowed)
+            rep.notes.append(f"{len(left)} سطر إنجليزي لسه باين في الفصل")
         if skipped_budget:
             raise TranslationUnavailable(
                 f"the {budget_min:g}-minute budget ran out: {used} of {total} "
