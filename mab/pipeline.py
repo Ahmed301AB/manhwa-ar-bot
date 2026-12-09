@@ -639,6 +639,13 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
         cur = a[y0:y1, x0:x1]
         src = o[y0:y1, x0:x1]
         left = (cur < 150) & (src < 150)
+        # never touch a pixel inside a box that was painted for a line: the
+        # Arabic is drawn there, and covering it left holes in the lettering
+        for (qx0, qy0, qx1, qy1) in paint_boxes:
+            ix0, iy0 = max(0, qx0 - x0), max(0, qy0 - y0)
+            ix1, iy1 = min(x1 - x0, qx1 - x0), min(y1 - y0, qy1 - y0)
+            if ix1 > ix0 and iy1 > iy0:
+                left[iy0:iy1, ix0:ix1] = False
         if int(left.sum()) < 60:
             continue
         lab, n = ndimage.label(left)
