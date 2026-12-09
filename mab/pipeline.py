@@ -2066,7 +2066,7 @@ def run(
     # so a slow engine used to buy a whole slot and teach nothing. The chapter
     # now stops itself short of that, writes the pages it has, and says how many
     # it never started.
-    budget_min = float(os.environ.get("CHAPTER_BUDGET_MIN", "38") or 38)
+    budget_min = float(os.environ.get("CHAPTER_BUDGET_MIN", "34") or 34)
     deadline = started + budget_min * 60
     timings: dict[str, float] = {"download": 0.0, "ocr": 0.0, "translate": 0.0,
                                  "draw": 0.0, "slice": 0.0, "save": 0.0, "pdf": 0.0}
@@ -2105,8 +2105,16 @@ def run(
                 if src_img is not None:
                     src_img.close()
 
-        def _drain(all_pages: bool = False) -> None:
+        def _drain(all_pages: bool = False, grace_until: float | None = None) -> None:
             while queue and (all_pages or len(queue) >= window):
+                if grace_until is not None and not queue[0][2].done():
+                    if time.time() >= grace_until:
+                        log.warning(
+                            "budget: %d page(s) still in flight, left out of the PDF",
+                            len(queue))
+                        break
+                    time.sleep(0.25)
+                    continue
                 i, num, fut, lrep, ltim = queue.pop(0)
                 try:
                     src_img, pieces = fut.result()
@@ -2176,9 +2184,17 @@ def run(
                 queue.append((i, used, pool.submit(_work, img, lrep, ltim, used), lrep, ltim))
                 timings["download"] += time.time() - _t
                 _drain()
-            _drain(all_pages=True)
+            if skipped_budget:
+                # A page still in flight can sit in a slow model call for minutes.
+                # Waiting for it is what left the gemini run of chapter 25 with no
+                # PDF at all: the budget stopped it at page 14, then the join
+                # waited on pages already running until the job was killed at
+                # forty-five minutes and nothing was uploaded.
+                _drain(all_pages=True, grace_until=time.time() + 60)
+            else:
+                _drain(all_pages=True)
         finally:
-            pool.shutdown(wait=True)
+            pool.shutdown(wait=not skipped_budget, cancel_futures=bool(skipped_budget))
         rep.pages_used = used
         # a chapter that still holds English inside a bubble is the exact thing
         # that was rejected on 8 Dec. Every line gets its solo retries inside the

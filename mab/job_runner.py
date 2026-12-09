@@ -215,4 +215,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import os as _os
+    import sys as _sys
+
+    _code = main()
+    _sys.stdout.flush()
+    _sys.stderr.flush()
+    # A page still in flight when the budget stops the chapter leaves its worker
+    # thread running, and the interpreter would wait for it. The PDF is already
+    # written by then, so leave now instead of being killed before the upload.
+    _os._exit(_code)
