@@ -1931,6 +1931,35 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         if not ar:
             log.warning("residual p%d: no arabic for %r", number, en[:40])
             continue
+        # The whole bubble first. A line found this late sits in a bubble the
+        # earlier passes never lettered, so the rest of that bubble's lettering is
+        # still there: painting only the found ink left a ghost of the other lines
+        # behind the Arabic ("We OWE MY RESIGNATION..." on page 29 of chapter 25,
+        # white letters on a white bubble). If the bubble's interior cannot be
+        # established, fall back to the found ink alone.
+        done = None
+        # the box here is only the ink that was found, a fraction of the bubble it
+        # sits in, so the repaint is asked about the bubble's own region instead
+        try:
+            done = bubble.repaint_interior(
+                img, ocr.Block(x0=box[0], y0=box[1], x1=box[2], y1=box[3]),
+                avoid=painted or (), in_bubble=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - never let this stop a page
+            log.warning("p%d: repaint of a late line failed: %s", number, exc)
+            done = None
+        if done is None:
+            log.info("repaint p%d refused for a late line, found ink painted alone", number)
+        if done is not None:
+            img, box, colour, paint = done
+            if paint_boxes is not None:
+                paint_boxes.append(paint)
+            if painted is not None:
+                painted.append(paint)
+            log.info("repaint p%d the bubble of a late line", number)
+            patch = a[box[1]:box[3], box[0]:box[2]]
+            light = patch[patch > 200]
+            colour = (int(light.mean()),) * 3 if light.size else (255, 255, 255)
         patch = a[box[1]:box[3], box[0]:box[2]]
         light = patch[patch > 200]
         colour = (int(light.mean()),) * 3 if light.size else (255, 255, 255)
@@ -1947,10 +1976,11 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         mx1, my1 = int(xs.max()) + 1 + ox, int(ys.max()) + 1 + oy
         img.paste(Image.new("RGB", (mask.shape[1], mask.shape[0]), colour),
                   (ox, oy), Image.fromarray((mask * 255).astype(np.uint8)))
-        if paint_boxes is not None:
-            paint_boxes.append((mx0, my0, mx1, my1))
-        if painted is not None:
-            painted.append((mx0, my0, mx1, my1))
+        if done is None:
+            if paint_boxes is not None:
+                paint_boxes.append((mx0, my0, mx1, my1))
+            if painted is not None:
+                painted.append((mx0, my0, mx1, my1))
         log.info("draw p%d %r -> %r (found in the bubble)", number, en[:60], ar[:90])
         box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,

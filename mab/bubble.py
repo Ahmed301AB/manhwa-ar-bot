@@ -724,15 +724,20 @@ def interior(img: Image.Image, box: tuple[int, int, int, int], pad=(0.30, 0.45),
         box_mask[blk[1] : blk[3], blk[0] : blk[2]] = True
         b_area = max(1, int(box_mask.sum()))
         holds = float((inner & box_mask).sum()) / b_area
+        # the interior is measured at the window's working scale and the box in
+        # page pixels: without this the ratio means different things at different
+        # zoom levels, and a bubble that filled its box at one scale looked empty
+        # at another
+        n_full = n_in * float(scale) * float(scale)
         if compact < 0.45 or holds < 0.90:
             continue
         if page_sides:
             # the bubble's outline runs off the page: the page edge is a wall,
             # and the shape still has to be a bubble the block sits inside, not
             # a lit face or a white panel that happens to hold the block
-            if not in_bubble or compact > 0.90 or n_in > MAX_EDGE_INTERIOR * area:
+            if not in_bubble or compact > 0.90 or n_full > MAX_EDGE_INTERIOR * area:
                 continue
-        elif n_in > MAX_INTERIOR * area:
+        elif n_full > MAX_INTERIOR * area:
             continue
         vals = arr[inner]
         bright = vals[vals.mean(axis=1) > 200]
