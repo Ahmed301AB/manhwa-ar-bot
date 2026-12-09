@@ -1949,6 +1949,21 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
         # the art check runs after every change to the page: ink that went away
         # outside a painted box is damage, and it outranks any English left over
+        # Art that a pass wiped is put back from the source before it is
+        # reported. The p29 credit panel of chapter 25 lost 25,244 px of the
+        # artist's drawing to a page-wide paint, and a warning nobody acts on
+        # is not a fix: the page has to come out of the run undamaged, whatever
+        # pass misjudged it. Small nibbles (a bubble's own outline) stay as they
+        # are; only a real wipe is restored, and the English it puts back is
+        # then reported by the leftover check like any other.
+        for (x0, y0, x1, y1, px, kind) in [c for c in _ink_check(img_orig, img, paint_boxes, blocks) if c[4] >= 1500]:
+            pad = 6
+            box = (max(0, x0 - pad), max(0, y0 - pad),
+                   min(img.width, x1 + pad), min(img.height, y1 + pad))
+            img.paste(img_orig.crop(box), box[:2])
+            log.warning("HEAL p%d box=%s px=%d kind=%s restored from the source",
+                        number, box, px, kind)
+            rep.notes.append(f"ص{number}: رجع الرسم زي ما كان عند {box} ({px}px)")
         for (x0, y0, x1, y1, px, kind) in _ink_check(img_orig, img, paint_boxes, blocks):
             rep.ink_damage.append(f"p{number}: {kind} lost at ({x0},{y0})-({x1},{y1}) {px}px")
             log.warning("INK LOST p%d box=(%d,%d,%d,%d) px=%d kind=%s",
