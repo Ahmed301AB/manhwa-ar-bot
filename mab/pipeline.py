@@ -600,6 +600,63 @@ def _stray_digit(arabic: str, english: str) -> bool:
     return bool(digits(arabic) - digits(english))
 
 
+def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.Image":
+    """Cover English left inside a bubble that was already lettered.
+
+    On page 28 of chapter 25 a line was read as the fragment "JIVE a", so the
+    paint box stopped short of the rest of it and the bubble came out as
+    "جيف ye i MA" with the tail of the English line still standing beside the
+    Arabic. Ink that is dark in the source AND dark now is English nobody
+    covered: the Arabic is dark now and light in the source, so it is never
+    touched, and a stroke that runs out of the bubble (its outline) is left
+    standing because it touches the crop's edge.
+    """
+    from scipy import ndimage
+
+    if not regions or not paint_boxes:
+        return img
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    o = np.asarray(orig.convert("L")).astype(np.int16)
+    H, W = a.shape
+    out = img.copy()
+    for (bx0, by0, bx1, by1) in regions:
+        if not any(_boxes_touch((bx0, by0, bx1, by1), q) for q in paint_boxes):
+            continue
+        x0, y0 = max(0, bx0), max(0, by0)
+        x1, y1 = min(W, bx1), min(H, by1)
+        if x1 - x0 < 40 or y1 - y0 < 30:
+            continue
+        cur = a[y0:y1, x0:x1]
+        src = o[y0:y1, x0:x1]
+        left = (cur < 150) & (src < 150)
+        if int(left.sum()) < 60:
+            continue
+        lab, n = ndimage.label(left)
+        if not n:
+            continue
+        edge = np.zeros_like(left)
+        edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+        touch = set(np.unique(lab[edge & left]).tolist()) - {0}
+        sizes = np.bincount(lab.ravel())
+        keep = np.zeros_like(left)
+        for rid in range(1, n + 1):
+            if rid in touch or sizes[rid] < 30:
+                continue
+            keep |= lab == rid
+        if int(keep.sum()) < 60:
+            continue
+        light = cur[cur > 200]
+        colour = (int(np.median(light)),) * 3 if light.size else (255, 255, 255)
+        patch = np.array(out.crop((x0, y0, x1, y1)))
+        m = ndimage.binary_dilation(keep, iterations=2)
+        patch[m] = colour
+        out.paste(Image.fromarray(patch), (x0, y0))
+        rep.leftover_covered = getattr(rep, "leftover_covered", 0) + 1
+        log.info("p%d: covered English left inside a lettered bubble (%d px)",
+                 number, int(keep.sum()))
+    return out
+
+
 def _stray_ink_pass(img, orig, regions, painted, number, rep):
     """Erase the letters a line's paint missed.
 
@@ -2329,6 +2386,10 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # a line's paint can stop a letter short, leaving "IN" or "UP" inside an
         # otherwise Arabic bubble: clear those leftovers here, last
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
+        try:
+            img = _leftover_ink_pass(img, img_orig, bubbles or (), paint_boxes, number, rep)
+        except Exception as exc:  # noqa: BLE001 - never stop a page for this
+            log.warning("p%d: the leftover-ink sweep failed: %s", number, exc)
         # the art check runs after every change to the page: ink that went away
         # outside a painted box is damage, and it outranks any English left over
         # Art that a pass wiped is put back from the source before it is
