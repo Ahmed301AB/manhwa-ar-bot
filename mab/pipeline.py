@@ -1663,6 +1663,7 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
                      fallback))
     if not todo:
         return img
+    stats["residual_lines"] = stats.get("residual_lines", 0) + len(todo)
     t0 = time.time()
     arabic = translator.translate([t[1] for t in todo])
     stats["translate"] = stats.get("translate", 0.0) + (time.time() - t0)
@@ -2047,8 +2048,20 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     if cfg.provider != "none":
         # nothing hand-typed for one chapter: whatever Latin is still inside a
         # bubble is found on the page and lettered here
-        img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
-                             painted, paint_boxes, bubbles)
+        # one round finds the line it recognises and stops: a bubble whose other
+        # lines the finder skipped keeps them in English under the Arabic
+        # (chapter 25, page 29), so look again until a round finds nothing new
+        for _round in range(3):
+            _before = stats.get("residual_lines", 0)
+            img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
+                                 painted, paint_boxes, bubbles)
+            _now = stats.get("residual_lines", 0)
+            if _now == _before:
+                break
+            log.info("p%d: residual round %d found %d more line(s)", number, _round + 1, _now - _before)
+        else:
+            log.error("p%d: three residual rounds and Latin is still being found; "
+                      "the gate has to fail this page rather than ship it", number)
     if cfg.provider != "none":
         img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the second pass letters what the first one missed, and a bubble with
