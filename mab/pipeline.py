@@ -1073,8 +1073,15 @@ def _plausible_english(text: str) -> bool:
     if len(words) == 1:
         # one word-length token is a bubble holding one word, unless the line is
         # long or carries a bare digit: "7 Ni MOOD. SQ" was lettered as
-        # "7 ني مود. ميدان" on page 9
-        return len(tokens) <= 3 and not re.search(r"\d", t)
+        # "7 ني مود. ميدان" on page 9. A three-letter scrap the OCR made out of
+        # Arabic lettering ("mae", "avy", "SAN") is not a word in any language
+        # this book is in, so it needs four letters or a place in the tables.
+        if len(tokens) > 3 or re.search(r"\d", t):
+            return False
+        if len(words[0]) >= 4:
+            return True
+        key1 = re.sub(r"[^a-z]", "", t.lower())
+        return key1 in _SHORT_LINES or key1 in _INTERJECTIONS or key1 in _ONE_WORD_LINES
     key = re.sub(r"[^a-z]", "", t.lower())
     return key in _SHORT_LINES or key in _INTERJECTIONS
 
