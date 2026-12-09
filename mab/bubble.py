@@ -214,7 +214,18 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     # white with dark Arabic on it. The band test therefore runs first and takes
     # the block straight to the dark path.
     _inner = arr[blk[1]:blk[3], blk[0]:blk[2]] if blk[3] > blk[1] and blk[2] > blk[0] else arr[:0]
-    _band_dark = bool(_inner.size) and float(np.median(_inner.mean(axis=1))) < 95
+    # Only a band across the page counts as a dark caption band: wide and short.
+    # Without the shape test, a dark patch of a face under a white line was
+    # treated as a band and painted as a dark rectangle over the drawing
+    # (page 24 of chapter 25). The credit banners this was written for are
+    # page-wide and about a tenth of the page tall, and they are now filtered
+    # as credits before they ever reach here.
+    _band_dark = (
+        bool(_inner.size)
+        and float(np.median(_inner.mean(axis=1))) < 95
+        and (x1 - x0) >= 0.55 * W
+        and (y1 - y0) <= 0.45 * (x1 - x0)
+    )
 
     seed = _seed_near(light, blk)
     reach = _flood(light, seed) if (seed and not _band_dark) else np.zeros_like(light)
