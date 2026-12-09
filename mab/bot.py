@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
@@ -277,6 +278,64 @@ class Bot:
         finally:
             self.busy.release()
 
+    def status_line(self, chat_id: int) -> str:
+        """What their chapter is doing, asked of GitHub, in one line.
+
+        The bot's own memory dies with a restart - a Render redeploy is enough -
+        and then it answers "فاضي وجاهز" while a chapter it dispatched is being
+        translated, which teaches the reader not to believe the next answer.
+        So the state comes from the runner: the newest dispatched run carrying
+        this chat, else the newest one still going, else nothing is running.
+        Every lookup is short, and a failed one still answers.
+        """
+        token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+        repo = os.environ.get("GITHUB_REPO", "").strip()
+        if not (token and repo):
+            if self.busy.locked():
+                return "شغال على الشابتر هنا على السيرفر، لسه بترجم."
+            return "فاضي وجاهز ✅ ابعتلي رقم الشابتر."
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        base = f"https://api.github.com/repos/{repo}/actions/workflows/chapter.yml/runs"
+        try:
+            runs = (self.session.get(base + "?event=repository_dispatch&per_page=10",
+                                     headers=headers, timeout=6).json().get("workflow_runs") or [])
+        except Exception as exc:  # noqa: BLE001 - a status question is never an error
+            log.warning("status lookup failed: %s", exc)
+            runs = []
+        if not runs:
+            if self.busy.locked():
+                return "شغال على الشابتر، لسه بترجم."
+            return "فاضي وجاهز ✅ ابعتلي رقم الشابتر."
+        mine = [r for r in runs
+                if str(chat_id) in (r.get("display_title") or "") or str(chat_id) in (r.get("name") or "")]
+        live = [r for r in runs if r.get("status") != "completed"]
+        run = (mine or live or [None])[0]
+        if run is None:
+            return "فاضي وجاهز ✅ ابعتلي رقم الشابتر."
+        if run.get("status") != "completed":
+            step = ""
+            try:
+                jobs = (self.session.get(
+                    f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/jobs",
+                    headers=headers, timeout=6).json().get("jobs") or [])
+                for job in jobs:
+                    for st in job.get("steps") or []:
+                        if st.get("status") == "in_progress":
+                            step = st.get("name") or ""
+                            break
+                    if step:
+                        break
+            except Exception:  # noqa: BLE001 - the step name is a bonus
+                step = ""
+            mins = _minutes_since(run.get("run_started_at") or run.get("created_at") or "")
+            doing = f"في خطوة «{step}»" if step else "بيترجم"
+            return (f"شغال على الشابتر من {mins} دقيقة، {doing}.\n"
+                    "الشريط في رسالة الشابتر بيتحرك مع كل صفحة.")
+        if run.get("conclusion") == "success":
+            return "خلص الشابتر ✅ لو مش وصلك الملف قولّي."
+        return f"الشابتر وقف: {run.get('conclusion')}. هبعتلك السبب."
+
     def dispatch_remote(self, chat_id: int, message_id: int, source: str | None) -> bool:
         """Hand the chapter to a bigger free runner. True when it took the job.
 
@@ -451,7 +510,7 @@ class Bot:
             self.handle_series(chat_id, text)
             return
         if text.startswith("/status"):
-            self.send(chat_id, "شغال ✅" if self.busy.locked() else "فاضي وجاهز ✅")
+            self.send(chat_id, self.status_line(chat_id))
             return
         if text.startswith("/images"):
             imgs = self.last_images.get(chat_id, [])
@@ -533,6 +592,15 @@ class Bot:
                     self.on_message(msg)
                 except Exception:  # noqa: BLE001
                     log.exception("bad update")
+
+
+def _minutes_since(stamp: str) -> int:
+    """Whole minutes since an ISO stamp from the GitHub API, 0 if unreadable."""
+    try:
+        when = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except Exception:  # noqa: BLE001
+        return 0
+    return max(0, int((datetime.now(timezone.utc) - when).total_seconds() // 60))
 
 
 def health_server():

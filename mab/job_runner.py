@@ -63,8 +63,20 @@ class Chat:
         try:
             self._post("editMessageText", chat_id=self.chat_id, message_id=self.message_id,
                        text=text, parse_mode="HTML", disable_web_page_preview=True)
+            return
         except Exception as exc:  # noqa: BLE001 - editing is best effort
             log.warning("edit failed: %s", exc)
+        # An edit that never lands leaves the chat silent for the whole chapter,
+        # which reads as a dead bot. Send the state as its own message instead, at
+        # most one a minute, and keep going.
+        if time.time() - getattr(self, "_last_say", 0.0) < 60:
+            return
+        try:
+            self.say(text)
+            self._last_say = time.time()
+            self.message_id = 0
+        except Exception as exc2:  # noqa: BLE001
+            log.warning("could not send status either: %s", exc2)
 
     def document(self, path: Path, caption: str) -> None:
         with open(path, "rb") as fh:

@@ -23,12 +23,20 @@ jobs:
   ping:
     if: github.event.schedule != '17 4 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
-      - name: Request the service URL
+      - name: Keep the service awake
         run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 --retry 2 \
-            "https://manhwa-ar-bot.onrender.com/")
-          echo "HTTP $code"
+          # GitHub throttles scheduled workflows on a quiet repository: this cron
+          # has been firing every 90 minutes, not every ten, and the free service
+          # sleeps after fifteen. So one job now pings every four minutes for five
+          # and a half hours, and the gap between scheduled runs stops mattering.
+          for i in $(seq 1 82); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \
+              "https://manhwa-ar-bot.onrender.com/" || true)
+            echo "$(date -u +%H:%M:%S) ping $i HTTP $code"
+            sleep 240
+          done
 
   heartbeat:
     if: github.event.schedule == '17 4 * * *'

@@ -5,6 +5,7 @@
 # status message the bot already posted, does the work here, and reports into
 # that same message: same bar, same final caption, same error text.
 name: chapter
+run-name: chapter ${{ github.event.client_payload.chat_id || inputs.chat_id || '0' }}
 
 on:
   repository_dispatch:
