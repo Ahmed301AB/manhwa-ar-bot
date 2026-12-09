@@ -37,6 +37,10 @@ on:
         description: Stop after the provider preflight (a few seconds, one call)
         required: false
         default: "false"
+      pages:
+        description: Only these pages, e.g. "1-5" or "1,12,19,24,29" (empty is the whole chapter)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -146,6 +150,7 @@ jobs:
           PAGE_TARGET_RATIO: "1.45"
           WORKDIR: /tmp/manhwa-bot
           CHAT_ID: ${{ github.event.client_payload.chat_id || inputs.chat_id }}
+          CHAPTER_PAGES: ${{ github.event.client_payload.pages || inputs.pages || '' }}
           NOTIFY_CHAT_ID: ${{ github.event.client_payload.notify_chat_id || inputs.notify_chat_id || '' }}
           MESSAGE_ID: ${{ github.event.client_payload.message_id || inputs.message_id }}
           SOURCE: ${{ github.event.client_payload.source || inputs.source }}

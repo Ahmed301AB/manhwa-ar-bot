@@ -2047,9 +2047,24 @@ def run(
         referer = chapter.url
 
     if page_range:
-        lo, _, hi = page_range.partition("-")
-        lo_i, hi_i = int(lo) - 1, int(hi or lo)
-        sources = sources[lo_i:hi_i]
+        spec = str(page_range).strip()
+        if "," in spec:
+            # a list of the pages that carry the hard cases, not a run of them
+            keep = []
+            for part in spec.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                lo, _, hi = part.partition("-")
+                keep.extend(range(int(lo), int(hi or lo) + 1))
+            picked = [sources[i - 1] for i in keep if 0 < i <= len(sources)]
+            if picked:
+                log.info("page slice %s: %d of %d pages", spec, len(picked), len(sources))
+                sources = picked
+        else:
+            lo, _, hi = spec.partition("-")
+            lo_i, hi_i = int(lo) - 1, int(hi or lo)
+            sources = sources[lo_i:hi_i]
 
     rep.pages_downloaded = len(sources)
     if not rep.title:

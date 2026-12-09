@@ -171,6 +171,9 @@ def main() -> int:
             cfg=cfg,
             out_path=Path(cfg.workdir) / f"chapter_{int(time.time())}.pdf",
             progress=progress,
+            # a slice of the chapter, so a real model can be tested on the pages
+            # that carry the hard cases for about a fifth of a chapter's neurons
+            page_range=(os.environ.get("CHAPTER_PAGES") or None),
         )
         name = re.sub(r"[^\w\-]+", "_", (rep.title or "chapter"))[:50] or "chapter"
         final = Path(cfg.workdir) / f"{name}_ar.pdf"
