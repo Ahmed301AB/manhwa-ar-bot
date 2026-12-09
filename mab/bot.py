@@ -503,6 +503,15 @@ class Bot:
 
     def poll_forever(self):
         self.check_translate_key()
+        # A restarted instance (Render free spins down and wakes up every
+        # 15-25 min) used to fight the previous instance for the same updates
+        # and log "getUpdates failed: Conflict". Clearing any webhook and any
+        # pending updates at startup makes the new instance the only reader.
+        try:
+            self.call("deleteWebhook", drop_pending_updates=True)
+            log.info("webhook cleared, pending updates dropped")
+        except Exception as exc:  # noqa: BLE001 - polling still works without it
+            log.warning("could not clear webhook: %s", exc)
         repo = os.environ.get("GITHUB_REPO", "").strip()
         tok = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
         if repo and tok:
@@ -522,7 +531,8 @@ class Bot:
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("getUpdates failed: %s", exc)
-                time.sleep(5)
+                # A Conflict means another instance is still polling, so back off longer.
+                time.sleep(15 if "Conflict" in str(exc) else 5)
                 continue
             for upd in updates:
                 self.offset = max(self.offset, upd["update_id"] + 1)
