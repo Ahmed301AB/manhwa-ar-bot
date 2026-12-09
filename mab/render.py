@@ -329,7 +329,10 @@ def _paper_window(img, box, grow: float = 2.6):
         idx = max(cand, key=lambda c: sizes[c])
     if sizes[idx] < 0.8 * w * h:
         return None                      # no paper bigger than the text itself
-    return ax0, ay0, ndimage.binary_fill_holes(lab == idx)
+    m = ndimage.binary_fill_holes(lab == idx)
+    # keep the letters off the bubble's own outline: "inside the paper" means
+    # four pixels inside it, not touching the ring
+    return ax0, ay0, ndimage.binary_erosion(m, iterations=4)
 
 
 def _layout_box(draw, layout, box):
@@ -454,11 +457,11 @@ def draw_arabic(
             else:
                 box = (x0, y0, x1, y1)
     spill = _spill(draw, fitted, box, win)
-    if spill > 0.02:
+    if spill > 0.005:
         log.warning("p%d: arabic sat %.0f%% outside the bubble paper, shrinking: %r",
                     number, spill * 100, text[:40])
         squeeze = 1.0
-        while spill > 0.02 and squeeze > 0.45:
+        while spill > 0.005 and squeeze > 0.45:
             squeeze -= 0.05
             smaller = fit(draw, text, font_path, max(20, int(box_w * squeeze)),
                           max(12, int(box_h * squeeze)), min_size=5)
@@ -466,7 +469,7 @@ def draw_arabic(
                 break
             fitted = smaller
             spill = _spill(draw, fitted, box, win)
-        if spill > 0.02:
+        if spill > 0.005:
             log.warning("p%d: still %.0f%% outside at the smallest size that fits: %r",
                         number, spill * 100, text[:40])
     font, lines, need_h = fitted
