@@ -23,7 +23,11 @@ CREDITISH = re.compile(
     r"(support\s+us|join\s+(?:our|us)|discord|patreon|ko-?fi|buymeacoffee"
     r"|scanlat|\bscans?\b|translator\s*[:\-]|proofreader|typesetter|\bcleaner\s*[:\-]|redrawer"
     r"|chapters?\s*\d+\s*(?:to|-|\u2013)\s*\d+|latest\s+chapter|new\s+chapter"
-    r"|uploaded\s+by|follow\s+us|subscribe)",
+    r"|uploaded\s+by|follow\s+us|subscribe"
+    # the recruitment panel at the foot of every page of this scan: "WE ARE
+    # RECRUITING!" was lettered over it and put Arabic across the artist's
+    # credits header. A recruitment ad is not dialogue.
+    r"|recruit\w*)",
     re.I,
 )
 
