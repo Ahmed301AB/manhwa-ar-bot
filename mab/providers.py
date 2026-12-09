@@ -87,6 +87,19 @@ PROVIDERS: dict[str, Provider] = {
         batch=10,
         max_tokens=8192,
     ),
+    # A second Cloudflare account: same service, its own 10,000 neurons a day,
+    # its own key. It is a pool of its own precisely because the daily allowance
+    # is counted per account, so a spent first account leaves this one untouched.
+    "cloudflare2": Provider(
+        name="cloudflare2",
+        kind="openai",
+        base_url=_env("CLOUDFLARE2_BASE_URL"),
+        model=_env("CLOUDFLARE2_MODEL", _env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it")),
+        key_env="CLOUDFLARE2_API_KEY",
+        rpm=int(_env("TRANSLATE_RPM", "60") or 60),
+        batch=10,
+        max_tokens=8192,
+    ),
     "openai": Provider(
         name="openai",
         kind="openai",
