@@ -360,9 +360,16 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             # chapter 25 and failed the chapter. If the box is mostly light the
             # block is lettering on a white bubble, and the box can be painted
             # with the bubble's own paper colour without reaching any art.
-            _edge = x0 <= 2 or y0 <= 2 or x1 >= W - 2 or y1 >= H - 2
+            # A box that is mostly its own white paper is lettering on a bubble
+            # whatever the flood did: a bubble cut by the strip edge, or one whose
+            # outline is broken, cannot flood and the cover refused it, which left
+            # "BUT..." in English at the top of page 12 of chapter 25 (its box
+            # starts 550 px down the strip, so an edge test never fires). Painting
+            # a box that is 60% white paper cannot reach art, and the paint colour
+            # is taken from that paper.
             _light_frac = float((_inner.mean(axis=1) > 195).mean()) if _inner.size else 0.0
-            if not (_edge and _light_frac >= 0.55):
+            _small = (x1 - x0) * (y1 - y0) <= 0.05 * W * H
+            if not (_light_frac >= 0.60 and _small):
                 return None
             panel = blk
         if panel is not None:
