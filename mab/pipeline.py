@@ -84,6 +84,47 @@ def leftover_english(img: Image.Image, cfg) -> list[str]:
     return out
 
 
+def _tight_box(orig: Image.Image, box):
+    """The bubble's own box, when the OCR stretched the block past it.
+
+    A bubble sitting on a dark page comes back as a box three times its width:
+    the box holds the bubble plus the art around it, so the paint's panel test
+    fails on the art and the English stays where it was. Page 3 of chapter 25
+    kept "GACK! GACK! ALICIA! STELLA! JENNY! SAVE ME!" for that reason. This
+    returns the box of the light area the text sits in, or the box unchanged.
+    """
+    x0, y0, x1, y1 = (int(v) for v in box)
+    W, H = orig.size
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 30 or y1 - y0 < 20 or ndimage is None:
+        return box
+    a = np.asarray(orig.crop((x0, y0, x1, y1)).convert("L")).astype(int)
+    if a.size < 600:
+        return box
+    light = a > 195
+    if light.mean() < 0.10:
+        return box
+    lab, n = ndimage.label(light)
+    if not n:
+        return box
+    sizes = np.bincount(lab.ravel())
+    sizes[0] = 0
+    big = int(sizes.argmax())
+    if big == 0:
+        return box
+    ys, xs = np.nonzero(lab == big)
+    nx0, ny0 = x0 + int(xs.min()), y0 + int(ys.min())
+    nx1, ny1 = x0 + int(xs.max()) + 1, y0 + int(ys.max()) + 1
+    area = (nx1 - nx0) * (ny1 - ny0)
+    # only a light area that is a fair part of the block and not the whole of it
+    if area < 0.55 * a.size or area >= 0.90 * a.size:
+        return box
+    if nx1 - nx0 < 24 or ny1 - ny0 < 16:
+        return box
+    return (nx0, ny0, nx1, ny1)
+
+
 def _light_panel(orig: Image.Image, box) -> bool:
     """True when the box's ink sits in a light area that fills a fair part of it.
 
@@ -767,6 +808,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     jobs = []
     for i in order:
         blk, ar = blocks[i], arabic[i]
+        if not force and orig is not None:
+            tb = _tight_box(orig, blk.box)
+            if tb != blk.box:
+                blk.x0, blk.y0, blk.x1, blk.y1 = tb
+                log.info("box tightened to the bubble: %r", (blk.text or "")[:40])
         if not force and _covered_by_paint(blk.box, painted):
             rep.skipped_no_bubble += 1
             log.info("already lettered, left as drawn: %r", (blk.text or "")[:40])
@@ -1901,8 +1947,11 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     stats["draw"] = stats.get("draw", 0.0) + (time.time() - _t2)
     # every page is judged, not only a verify run: a green run has to mean the
     # pages are clean, or the count means nothing
-    for t in _latin_leftovers(img, cfg):
-        rep.leftover_english.append(f"p{number}: {t}")
+    if cfg.provider != "none":
+        # a dry run letters nothing on purpose, so its pages are expected to be
+        # English: only a run that was supposed to letter them is judged
+        for t in _latin_leftovers(img, cfg):
+            rep.leftover_english.append(f"p{number}: {t}")
     if debug_dir:
         debug_dir.mkdir(parents=True, exist_ok=True)
         img.save(debug_dir / f"page_{number:03d}_ar.png")

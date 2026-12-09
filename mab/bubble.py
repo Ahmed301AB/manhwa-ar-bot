@@ -222,7 +222,14 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # a shout bubble holds three lines while OCR reads one, so its light
         # region can be many times the text box; the paint is still bounded by
         # the clip below, so a generous ceiling only helps reach the rest.
-        if area >= 0.45 * bbox_area and bbox_area <= r_area <= 6.0 * bbox_area:
+        # A bubble sitting on dark art fills less of the OCR's box than one on
+        # a white page, and a shout bubble can run away from the box through its
+        # tail. Both used to fail this test, and failing it left the English in
+        # the bubble ("GACK! GACK! ALICIA! STELLA! JENNY! SAVE ME!" on page 3 of
+        # chapter 25). The paint is still clipped to the block's neighbourhood
+        # and to the enclosed part of the flood, so a generous test only reaches
+        # more of the bubble, never the art around it.
+        if area >= 0.25 * bbox_area and bbox_area <= r_area <= 12.0 * bbox_area:
             use_reach = True
 
     if use_reach:
