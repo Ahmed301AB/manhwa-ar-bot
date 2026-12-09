@@ -100,6 +100,16 @@ PROVIDERS: dict[str, Provider] = {
         batch=10,
         max_tokens=8192,
     ),
+  "groq": Provider(
+    name="groq",
+    kind="openai",
+    base_url=_env("GROQ_BASE_URL"),
+    model=_env("GROQ_MODEL", "qwen/qwen3.8-27b"),
+    key_env="GROQ_API_KEY",
+    rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+    batch=10,
+    max_tokens=8192,
+  ),
     "openai": Provider(
         name="openai",
         kind="openai",
