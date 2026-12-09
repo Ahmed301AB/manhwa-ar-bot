@@ -452,8 +452,12 @@ def draw_arabic(
             # misplaced line smaller while it stays outside
             box = (max(x0, px0), max(y0, py0), min(x1, px1), min(y1, py1))
             if box[2] - box[0] >= 20 and box[3] - box[1] >= 12:
-                fitted = fit(draw, text, font_path, box[2] - box[0],
-                             box[3] - box[1], min_size=5) or fitted
+                # the drawing below uses x0..y1 and box_w/box_h, so the clip has
+                # to move them too or the text is measured in one place and
+                # drawn in another
+                x0, y0, x1, y1 = box
+                box_w, box_h = x1 - x0, y1 - y0
+                fitted = fit(draw, text, font_path, box_w, box_h, min_size=5) or fitted
             else:
                 box = (x0, y0, x1, y1)
     spill = _spill(draw, fitted, box, win)
