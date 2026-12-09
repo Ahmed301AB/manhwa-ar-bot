@@ -305,8 +305,14 @@ def _paper_window(img, box, grow: float = 2.6):
     ax1, ay1 = min(img.width, cx + gw // 2), min(img.height, cy + gh // 2)
     if ax1 - ax0 < 40 or ay1 - ay0 < 30:
         return None
-    a = np.asarray(img.crop((ax0, ay0, ax1, ay1)).convert("L")).astype(np.int16)
-    light = a > 190
+    crop = img.crop((ax0, ay0, ax1, ay1)).convert("L")
+    # the paper is bright and flat; the art behind a bubble is bright in streaks
+    # (a hatched wall reads 200+ on every other row) and a plain threshold lets
+    # it join the bubble, which made the spill test blind. A median filter
+    # averages the streaks away and leaves the paper.
+    from PIL import ImageFilter
+    a = np.asarray(crop.filter(ImageFilter.MedianFilter(9))).astype(np.int16)
+    light = a > 205
     lab, n = ndimage.label(light)
     if not n:
         return None
@@ -321,7 +327,7 @@ def _paper_window(img, box, grow: float = 2.6):
         if not cand:
             return None
         idx = max(cand, key=lambda c: sizes[c])
-    if sizes[idx] < 1.4 * w * h:
+    if sizes[idx] < 0.8 * w * h:
         return None                      # no paper bigger than the text itself
     return ax0, ay0, ndimage.binary_fill_holes(lab == idx)
 
@@ -432,6 +438,21 @@ def draw_arabic(
     # the bubble's own paper; the old fit is measured first so a page that used
     # to spill is named in the log instead of quietly improving.
     win = _paper_window(img, box)
+    if win is not None:
+        ox, oy, m = win
+        ys, xs = np.nonzero(m)
+        if xs.size:
+            px0, py0 = ox + int(xs.min()), oy + int(ys.min())
+            px1, py1 = ox + int(xs.max()) + 1, oy + int(ys.max()) + 1
+            # the OCR box can hang off the bubble; centre the block on the
+            # bubble's paper instead of on the box, or shrinking only makes a
+            # misplaced line smaller while it stays outside
+            box = (max(x0, px0), max(y0, py0), min(x1, px1), min(y1, py1))
+            if box[2] - box[0] >= 20 and box[3] - box[1] >= 12:
+                fitted = fit(draw, text, font_path, box[2] - box[0],
+                             box[3] - box[1], min_size=5) or fitted
+            else:
+                box = (x0, y0, x1, y1)
     spill = _spill(draw, fitted, box, win)
     if spill > 0.02:
         log.warning("p%d: arabic sat %.0f%% outside the bubble paper, shrinking: %r",
