@@ -640,7 +640,7 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
             continue
         cur = a[y0:y1, x0:x1]
         src = o[y0:y1, x0:x1]
-        left = (cur < 150) & (src < 150)
+        dark = (cur < 150) & (src < 150)
         # the old lettering is drawn with a white outline, and on a light bubble
         # that outline is brighter than the paper: it is the ghost that survives
         # a stroke cover (chapter 25, page 29). A pixel that is white in the
@@ -650,14 +650,18 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
         # the outline is only a few levels brighter than the paper (232 vs 235
         # on chapter 25 page 29), so the margin has to be one level: a wider
         # margin can never be met on a light bubble and the ghost survives.
-        left |= cur > (_paper + 1)
-        # never touch a pixel inside a box that was painted for a line: the
-        # Arabic is drawn there, and covering it left holes in the lettering
+        bright = cur > (_paper + 1)
+        # never touch dark ink inside a box that was painted for a line: the
+        # Arabic is drawn there, and covering it left holes in the lettering.
+        # The bright half of the mask is kept inside those boxes on purpose:
+        # the Arabic is dark, so the only bright thing in a painted box is the
+        # old white outline, which is the ghost (chapter 25 page 29).
         for (qx0, qy0, qx1, qy1) in paint_boxes:
             ix0, iy0 = max(0, qx0 - x0), max(0, qy0 - y0)
             ix1, iy1 = min(x1 - x0, qx1 - x0), min(y1 - y0, qy1 - y0)
             if ix1 > ix0 and iy1 > iy0:
-                left[iy0:iy1, ix0:ix1] = False
+                dark[iy0:iy1, ix0:ix1] = False
+        left = dark | bright
         if int(left.sum()) < 60:
             continue
         lab, n = ndimage.label(left)
