@@ -1243,7 +1243,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         box = _clip_to_bubble(box, bubbles)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
-                              region=_region_of(box, bubbles)):
+                              region=_region_of(box, bubbles), number=number):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
@@ -2076,7 +2076,7 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
             painted.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
         box = (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)
         log.info("draw p%d %r -> %r", number, en[:60], ar[:90])
-        if render.draw_arabic(img, box, ar, cfg.font_path, colour):
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour, number=number):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
@@ -2361,7 +2361,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         log.info("draw p%d %r -> %r (found in the bubble) box=%s", number, en[:60], ar[:90], box)
         box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
-                              region=_region_of(box, regions)):
+                              region=_region_of(box, regions), number=number):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")

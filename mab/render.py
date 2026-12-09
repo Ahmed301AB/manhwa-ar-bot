@@ -288,6 +288,86 @@ def _chord(region, y: float) -> int:
     return int(2 * a * (t ** 0.5) * 0.94)
 
 
+def _paper_window(img, box, grow: float = 2.6):
+    """The bubble's own paper around this box, as (ox, oy, mask), or None.
+
+    Text was fitted to the bounding rectangle, so a three-line block ran out of
+    a round bubble and landed on the art (chapter 25, pages 2 and 8). The paper
+    the bubble is made of is the only honest boundary: this returns the light
+    area the box sits in, and the fit shrinks until the letters are inside it.
+    """
+    from scipy import ndimage
+    x0, y0, x1, y1 = (int(v) for v in box)
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    gw, gh = int(w * grow), int(h * grow)
+    ax0, ay0 = max(0, cx - gw // 2), max(0, cy - gh // 2)
+    ax1, ay1 = min(img.width, cx + gw // 2), min(img.height, cy + gh // 2)
+    if ax1 - ax0 < 40 or ay1 - ay0 < 30:
+        return None
+    a = np.asarray(img.crop((ax0, ay0, ax1, ay1)).convert("L")).astype(np.int16)
+    light = a > 190
+    lab, n = ndimage.label(light)
+    if not n:
+        return None
+    sizes = np.bincount(lab.ravel())
+    sizes[0] = 0
+    cyi = min(max(cy - ay0, 0), a.shape[0] - 1)
+    cxi = min(max(cx - ax0, 0), a.shape[1] - 1)
+    idx = int(lab[cyi, cxi])
+    if idx == 0:
+        sub = lab[max(0, y0 - ay0):max(0, y1 - ay0), max(0, x0 - ax0):max(0, x1 - ax0)]
+        cand = [int(c) for c in np.unique(sub) if c]
+        if not cand:
+            return None
+        idx = max(cand, key=lambda c: sizes[c])
+    if sizes[idx] < 1.4 * w * h:
+        return None                      # no paper bigger than the text itself
+    return ax0, ay0, ndimage.binary_fill_holes(lab == idx)
+
+
+def _layout_box(draw, layout, box):
+    """The pixel box every line of `layout` covers, in page coordinates."""
+    font, lines, need_h = layout
+    x0, y0, x1, y1 = box
+    top = y0 + max(0, ((y1 - y0) - need_h) // 2)
+    l = t = r = b = None
+    for i, ln in enumerate(lines):
+        y = top + i * font.size * LINE_SPACING
+        bb = draw.textbbox(((x0 + x1) / 2, y), _shape(ln), font=font, anchor="ma")
+        l = bb[0] if l is None else min(l, bb[0])
+        t = bb[1] if t is None else min(t, bb[1])
+        r = bb[2] if r is None else max(r, bb[2])
+        b = bb[3] if b is None else max(b, bb[3])
+    return (l, t, r, b)
+
+
+def _spill(draw, layout, box, win) -> float:
+    """How much of the drawn lettering lands outside the bubble's paper, 0 to 1.
+
+    The letters themselves are measured, not the box they were fitted to: a
+    short line centred in a wide box touches none of the box's empty corners,
+    and counting those corners reported a spill on a bubble that was clean.
+    """
+    if win is None:
+        return 0.0
+    ox, oy, m = win
+    font, lines, need_h = layout
+    x0, y0, x1, y1 = box
+    top = y0 + max(0, ((y1 - y0) - need_h) // 2)
+    scratch = Image.new("L", (m.shape[1], m.shape[0]), 0)
+    sd = ImageDraw.Draw(scratch)
+    cx = (x0 + x1) / 2.0 - ox
+    for i, ln in enumerate(lines):
+        y = top + i * font.size * LINE_SPACING - oy
+        sd.text((cx, y), _shape(ln), font=font, fill=255, anchor="ma")
+    ink = np.asarray(scratch) > 0
+    total = int(ink.sum())
+    if not total:
+        return 0.0
+    return int((ink & ~m).sum()) / total
+
+
 def draw_arabic(
     img,
     box: tuple[int, int, int, int],
@@ -295,6 +375,7 @@ def draw_arabic(
     font_path: str,
     bg: tuple[int, int, int],
     region: tuple[int, int, int, int] | None = None,
+    number: int = 0,
 ) -> bool:
     """Draw `text` centred inside `box`. False when it could not be made to fit."""
     x0, y0, x1, y1 = box
@@ -347,6 +428,26 @@ def draw_arabic(
             if smaller is None:
                 break
             fitted = smaller
+    # the bounding rectangle is not the bubble. Shrink until every line sits on
+    # the bubble's own paper; the old fit is measured first so a page that used
+    # to spill is named in the log instead of quietly improving.
+    win = _paper_window(img, box)
+    spill = _spill(draw, fitted, box, win)
+    if spill > 0.02:
+        log.warning("p%d: arabic sat %.0f%% outside the bubble paper, shrinking: %r",
+                    number, spill * 100, text[:40])
+        squeeze = 1.0
+        while spill > 0.02 and squeeze > 0.45:
+            squeeze -= 0.05
+            smaller = fit(draw, text, font_path, max(20, int(box_w * squeeze)),
+                          max(12, int(box_h * squeeze)), min_size=5)
+            if smaller is None:
+                break
+            fitted = smaller
+            spill = _spill(draw, fitted, box, win)
+        if spill > 0.02:
+            log.warning("p%d: still %.0f%% outside at the smallest size that fits: %r",
+                        number, spill * 100, text[:40])
     font, lines, need_h = fitted
     y = y0 + max(0, (box_h - need_h) // 2)
     for line in lines:
