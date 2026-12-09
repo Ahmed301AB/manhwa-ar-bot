@@ -330,6 +330,12 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
                 colour = tuple(int(v) for v in np.median(vals, axis=0))
                 dark_ground = True
     if not use_reach and panel is None:
+        _in = arr[blk[1]:blk[3], blk[0]:blk[2]] if blk[3] > blk[1] and blk[2] > blk[0] else arr[:0]
+        if _in.size and float((_in.mean(axis=1) > 195).mean()) < 0.55:
+            # Not lettering ground. Painting here put a white strip over 25,285
+            # pixels of ink on page 19 of chapter 25, which is worse than leaving
+            # the line in English: the art stays as drawn and the gate reports it.
+            return None
         m = max(6, int(0.10 * bw_s))
         my = max(6, int(0.14 * bh_s))
         fill = np.zeros_like(light)
