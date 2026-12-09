@@ -124,6 +124,9 @@ jobs:
           # chapter wait for the one before it, which is where chapter 25's
           # forty-five minutes went
           TRANSLATE_PARALLEL: "6"
+          # only read by the stub engine: a stand-in for model latency so a dry
+          # run with no allowance can still show whether the lanes overlap
+          TRANSLATE_STUB_DELAY: "3"
           PAGE_WORKERS: "6"
           PAGE_WINDOW: "12"
           MAX_PAGES: "60"

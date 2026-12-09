@@ -99,7 +99,7 @@ PROVIDERS: dict[str, Provider] = {
 
 # Names that are not OpenAI-shaped providers at all: they keep their own code
 # paths and must not be resolved into a Provider.
-LOCAL_ENGINES = {"pollinations", "google_free", "none"}
+LOCAL_ENGINES = {"pollinations", "google_free", "none", "stub"}
 
 
 def resolve(name: str) -> Provider | None:

@@ -797,6 +797,18 @@ class Translator:
             )
         if self.provider == "google_free":
             return self._google_free(texts)
+        if self.provider == "stub":
+            # A fixed Arabic line, no network. The whole pipeline (OCR, the
+            # dialogue filter, the lanes, the paint, the PDF) runs exactly as it
+            # does for a real model, which is how a night with no allowance left
+            # can still measure the parts that were failing.
+            words = ["هذا", "نص", "تجريبي", "للاختبار", "على", "الصفحة", "بلا", "نموذج", "ولا", "تكلفة"]
+            # a stand-in for the model's own latency, so a dry run can show
+            # whether the lanes overlap instead of queueing
+            delay = float(os.environ.get("TRANSLATE_STUB_DELAY", "0") or 0)
+            if delay > 0:
+                time.sleep(delay)
+            return [" ".join(words[: 3 + (len(t) % 5)]) for t in texts]
         if self.provider == "none":
             return [p["line"] if isinstance(p, dict) else p for p in texts]
         raise RuntimeError(f"unknown provider {self.provider!r}")
