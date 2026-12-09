@@ -385,6 +385,7 @@ def draw_arabic(
     bg: tuple[int, int, int],
     region: tuple[int, int, int, int] | None = None,
     number: int = 0,
+    ceiling: tuple[int, int, int, int] | None = None,
 ) -> bool:
     """Draw `text` centred inside `box`. False when it could not be made to fit."""
     x0, y0, x1, y1 = box
@@ -441,6 +442,31 @@ def draw_arabic(
     # the bubble's own paper; the old fit is measured first so a page that used
     # to spill is named in the log instead of quietly improving.
     win = _paper_window(img, box)
+    if ceiling is not None:
+        # The original English fitted inside its bubble, so the block's own box
+        # is a ceiling the Arabic may not cross even where the paper cannot be
+        # found (a bubble on a white panel). A small tolerance, no more: the
+        # point is that a three-line Arabic cannot grow past the English it
+        # replaces.
+        cx0, cy0, cx1, cy1 = (int(v) for v in ceiling)
+        gx = int(0.08 * max(1, cx1 - cx0)) + 2
+        gy = int(0.08 * max(1, cy1 - cy0)) + 2
+        lim = (cx0 - gx, cy0 - gy, cx1 + gx, cy1 + gy)
+        nx0, ny0 = max(x0, lim[0]), max(y0, lim[1])
+        nx1, ny1 = min(x1, lim[2]), min(y1, lim[3])
+        if nx1 - nx0 >= 20 and ny1 - ny0 >= 12:
+            x0, y0, x1, y1 = nx0, ny0, nx1, ny1
+            box_w, box_h = x1 - x0, y1 - y0
+            fitted = fit(draw, text, font_path, box_w, box_h, min_size=5) or fitted
+            if win is not None:
+                ox, oy, m = win
+                mask = np.zeros_like(m)
+                ax0, ay0 = max(0, lim[0] - ox), max(0, lim[1] - oy)
+                ax1 = min(m.shape[1], lim[2] - ox)
+                ay1 = min(m.shape[0], lim[3] - oy)
+                if ax1 > ax0 and ay1 > ay0:
+                    mask[ay0:ay1, ax0:ax1] = True
+                win = (ox, oy, m & mask)
     if win is not None:
         ox, oy, m = win
         ys, xs = np.nonzero(m)

@@ -1243,7 +1243,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         box = _clip_to_bubble(box, bubbles)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
-                              region=_region_of(box, bubbles), number=number):
+                              region=_region_of(box, bubbles), number=number,
+                              ceiling=blk.box):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
@@ -2304,6 +2305,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
     arabic = translator.translate([t[3] for t in todo])
     stats["translate"] = stats.get("translate", 0.0) + (time.time() - t0)
     for (box, line_keep, (ox, oy), en), ar in zip(todo, arabic):
+        found_box = box          # the ink's own box: the ceiling for the Arabic
         ar = render.drop_missing(render.sanitize(ar or ""), cfg.font_path)
         if not ar:
             log.warning("residual p%d: no arabic for %r", number, en[:40])
@@ -2361,7 +2363,8 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         log.info("draw p%d %r -> %r (found in the bubble) box=%s", number, en[:60], ar[:90], box)
         box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
-                              region=_region_of(box, regions), number=number):
+                              region=_region_of(box, regions), number=number,
+                              ceiling=found_box):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
