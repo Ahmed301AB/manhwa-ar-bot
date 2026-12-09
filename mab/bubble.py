@@ -292,12 +292,19 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         else:
             use_reach = False
 
-    if not use_reach and panel_kind(img, block.box) == "dark":
+    _inner = arr[blk[1]:blk[3], blk[0]:blk[2]] if blk[3] > blk[1] and blk[2] > blk[0] else arr[:0]
+    _band_dark = bool(_inner.size) and float(np.median(_inner.mean(axis=1))) < 95
+    if not use_reach and (panel_kind(img, block.box) == "dark" or _band_dark):
         # white lettering on a black panel: the light flood cannot fire there and
         # _rect_panel below only knows white boxes, so the same rectangle test
         # runs against the dark mask and the panel is painted dark
         dark = (gray < 95) & (sat < 80)
         dark_panel = _rect_panel(dark, blk)
+        if dark_panel is None and _band_dark:
+            # a black narration band across the page is dark ground whatever the
+            # art around it looks like. Painting it with the ring colour put a
+            # white strip over 25,000 pixels of ink on page 19 of chapter 25.
+            dark_panel = blk
         if dark_panel is not None:
             vals = arr[dark_panel[1] : dark_panel[3], dark_panel[0] : dark_panel[2]].reshape(-1, 3)
             if len(vals):
