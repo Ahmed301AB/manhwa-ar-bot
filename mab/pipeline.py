@@ -624,7 +624,9 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
     from scipy import ndimage
 
     if not regions or not paint_boxes:
+        log.info("leftover sweep: regions=%s paint=%s", len(regions or ()), len(paint_boxes or ()))
         return img
+    log.info("leftover sweep: regions=%d paint=%d", len(regions), len(paint_boxes))
     a = np.asarray(img.convert("L")).astype(np.int16)
     o = np.asarray(orig.convert("L")).astype(np.int16)
     H, W = a.shape
@@ -639,6 +641,13 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
         cur = a[y0:y1, x0:x1]
         src = o[y0:y1, x0:x1]
         left = (cur < 150) & (src < 150)
+        # the old lettering is drawn with a white outline, and on a light bubble
+        # that outline is brighter than the paper: it is the ghost that survives
+        # a stroke cover (chapter 25, page 29). A pixel that is white in the
+        # source and still white now, inside a bubble we lettered, is that
+        # outline, so it is covered with the paper like the strokes are.
+        _paper = float(np.median(cur[cur > 200])) if (cur > 200).any() else 255.0
+        left |= cur > (_paper + 8)
         # never touch a pixel inside a box that was painted for a line: the
         # Arabic is drawn there, and covering it left holes in the lettering
         for (qx0, qy0, qx1, qy1) in paint_boxes:
