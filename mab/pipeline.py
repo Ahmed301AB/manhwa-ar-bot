@@ -1981,7 +1981,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
                 paint_boxes.append((mx0, my0, mx1, my1))
             if painted is not None:
                 painted.append((mx0, my0, mx1, my1))
-        log.info("draw p%d %r -> %r (found in the bubble)", number, en[:60], ar[:90])
+        log.info("draw p%d %r -> %r (found in the bubble) box=%s", number, en[:60], ar[:90], box)
         box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, regions)):
