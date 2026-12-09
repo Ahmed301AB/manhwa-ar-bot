@@ -343,7 +343,17 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         # artwork is not. Anything else keeps the artist's own drawing.
         panel = _rect_panel(light, blk) if strict else None
         if strict and panel is None:
-            return None
+            # A bubble the page edge cuts through cannot flood: its outline runs
+            # off the strip, so the light region is not enclosed and the cover
+            # refuses, which left "BUT..." in English at the top of page 12 of
+            # chapter 25 and failed the chapter. If the box is mostly light the
+            # block is lettering on a white bubble, and the box can be painted
+            # with the bubble's own paper colour without reaching any art.
+            _edge = x0 <= 2 or y0 <= 2 or x1 >= W - 2 or y1 >= H - 2
+            _light_frac = float((_inner.mean(axis=1) > 195).mean()) if _inner.size else 0.0
+            if not (_edge and _light_frac >= 0.55):
+                return None
+            panel = blk
         if panel is not None:
             fill = np.zeros_like(light)
             fill[panel[1] : panel[3], panel[0] : panel[2]] = True
