@@ -262,6 +262,29 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
                     fill[r, cols.min() : cols.max() + 1] = True
                 else:
                     fill[r, cols] = True
+            # Extend each row of the paint outward until that row meets dark ink.
+            # The first dark pixel is the bubble's own outline, so this reaches a
+            # line the OCR split off ("GH..." under the Arabic on page 3, "BU..."
+            # on page 12) without ever crossing into the art. Rows on artwork have
+            # no light neighbour and do not move.
+            for r in range(max(0, blk[1] - my), min(sh, blk[3] + my)):
+                if blk[1] <= r < blk[3]:
+                    lo, hi = blk[0], blk[2]
+                else:
+                    cols = np.where(local[r])[0]
+                    if not len(cols):
+                        continue
+                    lo, hi = int(cols.min()), int(cols.max()) + 1
+                x = lo - 1
+                while x >= 0 and light[r, x] and (lo - x) < 3 * bw_s:
+                    x -= 1
+                lo2 = x + 1
+                x = hi
+                while x < sw and light[r, x] and (x - hi) < 3 * bw_s:
+                    x += 1
+                hi2 = x
+                if hi2 > lo2:
+                    fill[r, lo2:hi2] = True
             vals = arr[local]
             bright = vals[vals.mean(axis=1) > 205]
             base = bright if len(bright) > max(0.15 * len(vals), 12) else vals
