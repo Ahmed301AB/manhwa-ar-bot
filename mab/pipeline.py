@@ -827,7 +827,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (b.text or "")[:40])
                 continue
-            if not _plausible_english(b.text):
+            if (not _plausible_english(b.text)
+                    and not getattr(b, "from_bubble_crop", False)):
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (b.text or "")[:40])
                 continue
@@ -931,13 +932,18 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if not force and not _plausible_english(blk.text):
+            if (not force and not _plausible_english(blk.text)
+                    and not getattr(blk, "from_bubble_crop", False)):
+                # a block read from inside a bubble is a line even when the read
+                # is one short word with no vowel in it ("HMP?"), which is what
+                # the plausibility test is there to reject on the open page
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (blk.text or "")[:40])
                 continue
             lettering = None
             if not force and orig is not None and ground is None:
-                lettering = _is_lettering(orig, blk.box)
+                lettering = (_is_lettering(orig, blk.box)
+                             or bool(getattr(blk, "from_bubble_crop", False)))
                 if not lettering:
                     # folds, shading or a sound effect: OCR read shapes, not words.
                     # Painting here put a white hole in the drawing with nonsense
@@ -1352,6 +1358,75 @@ def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | 
         inside = lost & allowed & ~lettering
         found += [(b[0], b[1], b[2], b[3], b[4], "lost-inbox") for b in _clusters(inside, minpx=120)]
     return sorted(found, key=lambda r: -r[4])
+
+
+def _tight_crop_blocks(orig, cfg, painted, regions) -> list:
+    """Bubbles whose lettering only reads on its own tight crop.
+
+    The bottom bubble of page 21 of chapter 25 reads "HMP?" to a reader, but a
+    whole-region OCR comes back empty at every zoom: only the ink's own tight
+    crop at native size reads at all ("BAM?" at confidence 45). Every bubble the
+    other passes left untouched is read that way here, so its line is lettered
+    instead of shipping in English.
+    """
+    from scipy import ndimage
+
+    out = []
+    for (bx0, by0, bx1, by1) in regions or ():
+        if bx1 - bx0 < 60 or by1 - by0 < 40:
+            continue
+        if any(_boxes_touch((bx0, by0, bx1, by1), q) for q in painted):
+            continue
+        crop = orig.crop((bx0, by0, bx1, by1))
+        g = np.asarray(crop.convert("L")).astype(np.int16)
+        dark = g < 150
+        if int(dark.sum()) < 150:
+            continue
+        lab, n = ndimage.label(dark)
+        edge = np.zeros_like(dark)
+        edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+        touch = set(np.unique(lab[edge & dark]).tolist()) - {0}
+        keep = np.zeros_like(dark)
+        for rid in range(1, n + 1):
+            if rid in touch:
+                continue
+            keep |= lab == rid
+        ys, xs = np.nonzero(keep)
+        if not len(ys) or int(keep.sum()) < 100:
+            continue
+        ib = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+        iw, ih = ib[2] - ib[0], ib[3] - ib[1]
+        if ih < 14 or iw < 14:
+            continue
+        # a band of lettering, not a drawing: ink that fills its box is art
+        if int(keep.sum()) > 0.55 * iw * ih:
+            continue
+        tight = crop.crop(ib)
+        for blk in ocr.find_blocks(tight, cfg):
+            text = (blk.text or "").strip()
+            # this is the only read this bubble will get, and leaving it is what
+            # shipped "HMP?" in English: accept a short caps read that ends in a
+            # question or an exclamation, which is what a bubble holding one word
+            # looks like, even at the low confidence this lettering reads at
+            if not _residual_ok(text, blk.conf):
+                _toks = re.findall(r"[A-Za-z]+", text)
+                if not (_toks and len(_toks) <= 2
+                        and min(len(x) for x in _toks) >= 2
+                        and text.rstrip().endswith(("?", "!"))
+                        and blk.conf >= 30.0):
+                    continue
+            box = (ib[0] + blk.x0 + bx0, ib[1] + blk.y0 + by0,
+                   ib[0] + blk.x1 + bx0, ib[1] + blk.y1 + by0)
+            one = ocr.Block(lines=[text], x0=box[0], y0=box[1],
+                            x1=box[2], y1=box[3], conf=blk.conf)
+            # the ink test is for lettering found on the page at large; this
+            # block comes from inside a detected bubble, where the ink band is
+            # the line by construction
+            one.from_bubble_crop = True
+            out.append(one)
+            log.info("p%d: a bubble read on its own tight crop: %r", 0, text[:40])
+            break
+    return out
 
 
 def _vision_unread_bubbles(orig, cfg, translator, regions, painted, blocks, limit: int = 2) -> list:
@@ -2188,6 +2263,20 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, inner, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + inner
+    if cfg.provider != "none":
+        try:
+            tight = _tight_crop_blocks(img_orig, cfg, painted, bubbles or ())
+        except Exception as exc:  # noqa: BLE001 - never stop a page for this
+            log.warning("p%d: the tight-crop read failed: %s", number, exc)
+            tight = []
+        tight = [b for b in tight if not any(_boxes_touch(b.box, p) for p in painted)]
+        if tight:
+            rep.blocks += len(tight)
+            log.info("page %d bubbles read on their own crop: %s", number,
+                     [(b.box, (b.text or "")[:28]) for b in tight])
+            img = _letter_blocks(img, tight, cfg, translator, rep, number, painted, stats,
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+            blocks = blocks + tight
     if cfg.provider != "none" and getattr(translator, "read_crop", None) is not None:
         try:
             seen = _vision_unread_bubbles(img_orig, cfg, translator, bubbles or (),
