@@ -294,6 +294,14 @@ def _latin_leftovers(img: Image.Image, cfg, number: int = 0) -> list[str]:
                 _g = np.asarray(img.convert("L")).astype(np.int16)[blk.y0:blk.y1, blk.x0:blk.x1]
                 if _g.size == 0 or float((_g > 200).mean()) < 0.50:
                     continue
+                # and it has to be paper, not a lit face: a bubble interior is
+                # white (85% of it above 232 on a clean page), a face the OCR read
+                # as a word is shaded (1%). "athe" off a mouth on page 24 of
+                # chapter 25 passed the light test above and failed the chapter.
+                if float((_g > 232).mean()) < 0.30:
+                    log.info("p%d: latin on a lit surface, logged only: %r",
+                             number, text[:60])
+                    continue
             out.append(text)
     return out
 
@@ -930,7 +938,12 @@ def _note_left(rep, number, blk, why: str, ground, in_bubble: bool) -> None:
         # the censor boxes on page 12 of chapter 25, "athe" off a face on page
         # 24, "Beto All4t REBEL..." off the credits on page 29. Left as drawn and
         # not counted, or every chapter of this book fails on the art.
-        return
+        #
+        # A caption is the exception: three or more words sitting on light paper.
+        # That is the one shape on the art that cannot be mistaken for OCR spray,
+        # and it is what a reader sees as untranslated English.
+        if ground != "light" or len(re.findall(r"[A-Za-z]{3,}", text)) < 3:
+            return
     if not (_plausible_english(text) or text.lower().strip(" .!?…") in _ONE_WORD_LINES):
         return
     if ocr.is_credit_or_link(text):
@@ -1164,13 +1177,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if not ar:
                 rep.skipped_no_arabic += 1
                 log.info("no usable arabic for %r", (blk.text or "")[:40])
-                _note_left(rep, number, blk, "no arabic", ground, in_bubble or overlaps)
+                _note_left(rep, number, blk, "no arabic", ground, in_bubble)
                 continue
             if render.is_transliteration(ar):
                 rep.skipped_no_arabic += 1
                 log.info("spelled-out letters, left as drawn: %r -> %r",
                          (blk.text or "")[:40], ar[:60])
-                _note_left(rep, number, blk, "transliteration", ground, in_bubble or overlaps)
+                _note_left(rep, number, blk, "transliteration", ground, in_bubble)
                 continue
         bw, bh = blk.x1 - blk.x0, blk.y1 - blk.y0
         if cfg.provider != "none" and not render.fits_readably(
@@ -1212,7 +1225,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # own box is mostly light paper can be a bubble with English in it.
             _a = np.asarray(img.convert("L"))[blk.y0:blk.y1, blk.x0:blk.x1]
             if _a.size and float((_a > 195).mean()) >= 0.45:
-                _note_left(rep, number, blk, "no cover", ground, in_bubble or overlaps)
+                _note_left(rep, number, blk, "no cover", ground, in_bubble)
             continue
         img, box, colour, paint = covered
         if paint_boxes is not None:
