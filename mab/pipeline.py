@@ -647,7 +647,10 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
         # source and still white now, inside a bubble we lettered, is that
         # outline, so it is covered with the paper like the strokes are.
         _paper = float(np.median(cur[cur > 200])) if (cur > 200).any() else 255.0
-        left |= cur > (_paper + 8)
+        # the outline is only a few levels brighter than the paper (232 vs 235
+        # on chapter 25 page 29), so the margin has to be one level: a wider
+        # margin can never be met on a light bubble and the ghost survives.
+        left |= cur > (_paper + 1)
         # never touch a pixel inside a box that was painted for a line: the
         # Arabic is drawn there, and covering it left holes in the lettering
         for (qx0, qy0, qx1, qy1) in paint_boxes:
