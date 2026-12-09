@@ -208,8 +208,16 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     bw_s, bh_s = max(1, blk[2] - blk[0]), max(1, blk[3] - blk[1])
     bbox_area = bw_s * bh_s
 
+    # A black caption band across the page is dark ground, whatever the art
+    # around it looks like, and the white letters inside it give the flood a
+    # seed: page 19 of chapter 25 lost 25,285 pixels of ink that way, painted
+    # white with dark Arabic on it. The band test therefore runs first and takes
+    # the block straight to the dark path.
+    _inner = arr[blk[1]:blk[3], blk[0]:blk[2]] if blk[3] > blk[1] and blk[2] > blk[0] else arr[:0]
+    _band_dark = bool(_inner.size) and float(np.median(_inner.mean(axis=1))) < 95
+
     seed = _seed_near(light, blk)
-    reach = _flood(light, seed) if seed else np.zeros_like(light)
+    reach = _flood(light, seed) if (seed and not _band_dark) else np.zeros_like(light)
 
     use_reach = False
     panel = None
@@ -292,8 +300,6 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
         else:
             use_reach = False
 
-    _inner = arr[blk[1]:blk[3], blk[0]:blk[2]] if blk[3] > blk[1] and blk[2] > blk[0] else arr[:0]
-    _band_dark = bool(_inner.size) and float(np.median(_inner.mean(axis=1))) < 95
     if not use_reach and (panel_kind(img, block.box) == "dark" or _band_dark):
         # white lettering on a black panel: the light flood cannot fire there and
         # _rect_panel below only knows white boxes, so the same rectangle test
