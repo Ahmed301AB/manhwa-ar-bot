@@ -183,6 +183,8 @@ def _latin_leftovers(img: Image.Image, cfg) -> list[str]:
         # ("lets Jasll aula qc jo"), so a block only counts as English when it
         # reads as shouting caps: that is how this lettering is drawn, and no
         # Arabic line has ever come back that way.
+        if ocr.is_credit_or_link(text):
+            continue                 # a credit line or a site address, not dialogue
         toks = [t for t in re.split(r"\s+", text) if t]
         caps = [t for t in toks if re.fullmatch(r"[A-Z][A-Z'’,.\-!?]*", t)]
         # Half the tokens, not all of them but one: hand lettering read through
