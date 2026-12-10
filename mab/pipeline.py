@@ -1388,10 +1388,6 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # SED WN" at the top of a bubble) survived the line-by-line cover and
         # ended up next to the Arabic. Growing the block to its bubble first
         # means the cover and the Arabic both use the bubble's own area.
-        # the line's own letter height, measured before the box grows to its
-        # bubble: the erase takes only marks at this size, so a number from the
-        # page furniture or a neighbour's smaller text is not taken with it
-        _line_h = _ink_height_of(orig, blk.box)
         _inner = None
         if cfg.provider != "none" and bubbles:
             _reg = _bubble_region_for(blk.box, bubbles)
@@ -1432,15 +1428,6 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     blk.x1, blk.y1 = max(blk.x1, _rx1 - 4), max(blk.y1, _ry1 - 4)
                     log.info("p%d: block grown to its bubble %s for the wipe",
                              number, (blk.x0, blk.y0, blk.x1, blk.y1))
-        if orig is not None and cfg.provider != "none" and _inner is not None:
-            # the OCR box is often narrower than the line it read, and then the
-            # Arabic is lettered into the narrow box while the English sticks out
-            # either side of it (chapter 24 page 2, "OWN / ON / 70")
-            _wide = _widen_box_to_ink(orig, blk.box, _inner)
-            if (_wide[0], _wide[2]) != (blk.x0, blk.x1):
-                log.info("p%d: box widened %s -> %s to cover the whole line", number,
-                         (blk.x0, blk.y0, blk.x1, blk.y1), _wide)
-                blk.x0, blk.y0, blk.x1, blk.y1 = _wide
         covered = None
         _erased = False
         if orig is not None and cfg.provider != "none" and in_bubble and bubbles:
@@ -1452,8 +1439,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # the bubble this block was accepted for, never a region it was
             # refused: a refused region would erase the wrong balloon's English
             _ebox = _inner or blk.box
-            covered = _erase_letters(img, orig, _ebox, regions=bubbles, avoid=painted,
-                                     line_h=_line_h)
+            covered = _erase_letters(img, orig, _ebox, regions=bubbles, avoid=painted)
             if covered is not None:
                 _erased = True
                 log.info("p%d: erased the letters, no rectangle painted", number)
@@ -1473,8 +1459,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 # Arabic is already drawn on it, and comparing against the
                 # untouched page refused three good erases on chapter 24 page 2
                 _before_erase = img.copy()
-                _own = _erase_letters(img, orig, blk.box, regions=[blk.box], avoid=painted,
-                                      line_h=_line_h)
+                _own = _erase_letters(img, orig, blk.box, regions=[blk.box], avoid=painted)
                 if _own is not None:
                     _allow = (max(0, blk.x0 - 8), max(0, blk.y0 - 8),
                               min(img.width, blk.x1 + 8), min(img.height, blk.y1 + 8))
@@ -1656,126 +1641,7 @@ def _outside_unchanged(img, orig, allow, tol: int = 0) -> bool:
     return not bool(d.any())
 
 
-def _ink_height_of(orig, box) -> int:
-    """Height in pixels of the ink inside a box: the line's own letter height."""
-    if orig is None:
-        return 0
-    try:
-        x0, y0, x1, y1 = (int(v) for v in box)
-        g = np.asarray(orig.convert("L"))[max(0, y0):y1, max(0, x0):x1]
-        if not g.size:
-            return 0
-        dark = g < (float(np.median(g)) - 35)
-        rows = np.nonzero(dark.any(axis=1))[0]
-        return int(rows[-1] - rows[0] + 1) if len(rows) else 0
-    except Exception:  # noqa: BLE001 - a measurement, not a decision
-        return 0
-
-
-def _bubble_paper_contour(crop, paper_ref, cx, cy, limit=None):
-    """The paper inside one bubble as a mask, or None when there is no sensible one.
-
-    A bubble's inner contour is the region of its own paper, enclosed by its
-    outline: cv2.findContours with RETR_CCOMP gives it as a hole, and the same
-    region is a connected component of the paper mask, which is what scipy gives
-    without adding a dependency. Sensible means the line's own centre is on it,
-    it is big enough to be a bubble, and it is not most of the crop - a "bubble"
-    that is the whole panel behind the line is not a bubble, and guessing there
-    is what painted 73,762 px of a page.
-    """
-    from scipy import ndimage
-
-    paper = np.abs(crop - paper_ref) <= 12
-    lab, n = ndimage.label(paper)
-    if not n:
-        return None
-    idx = int(lab[cy, cx])
-    if not idx:
-        ys, xs = np.nonzero(paper)
-        if not len(ys):
-            return None
-        d = (ys - cy) ** 2 + (xs - cx) ** 2
-        idx = int(lab[ys[int(np.argmin(d))], xs[int(np.argmin(d))]])
-        if not idx:
-            return None
-    m = lab == idx
-    if limit is not None:
-        # the detected bubble is the limit: a crop tight around one line is
-        # mostly that bubble's paper, so "most of the crop" cannot be the test
-        m = m & limit
-    area = int(m.sum())
-    if area < 400:
-        return None
-    if limit is None and area > 0.6 * crop.size:
-        return None
-    return ndimage.binary_fill_holes(m)
-
-
-def _widen_box_to_ink(orig, box, region, inset=4, gap=0):
-    """Widen a line's box left and right to the English it covers, and no further.
-
-    The OCR box of a wide line is often narrower than the line itself: "OWN / ON /
-    70" stuck out of the top of a bubble on chapter 24 page 2, so the Arabic was
-    lettered into the narrow box and the paint covered 27% of the line, leaving
-    the English either side of it. Only the width moves, only inside the bubble
-    the line belongs to, and a clean gap wider than `gap` px ends it, so a
-    neighbouring balloon's line is never taken with it.
-    """
-    if orig is None or region is None:
-        return box
-    x0, y0, x1, y1 = (int(v) for v in box)
-    g = np.asarray(orig.convert("L"))
-    H, W = g.shape
-    ry0, ry1 = max(0, y0), min(H, y1)
-    if ry1 - ry0 < 6 or x1 <= x0:
-        return box
-    band = g[ry0:ry1, :].astype(np.int16)
-    paper = float(np.median(band))
-    ink = band < paper - 35
-    # a column counts only when its ink sits in the middle of the band: a bubble
-    # rim crossing the band enters from the top or the bottom edge, and letting
-    # that count walked the box out to the rim on the synthetic test
-    _r0 = int(0.15 * band.shape[0])
-    _r1 = max(_r0 + 1, int(0.85 * band.shape[0]))
-    colink = ink[_r0:_r1].mean(axis=0) >= 0.03
-    rows = np.nonzero(ink.any(axis=1))[0]
-    ink_h = int(rows[-1] - rows[0] + 1) if len(rows) else 0
-    # a word gap in wide-spaced lettering is most of a letter height; a gap to
-    # another balloon is several, so the stop is measured on the line's own size
-    gap = max(12, int(0.6 * ink_h))
-    lim0 = max(0, int(region[0]) + inset)
-    lim1 = min(W, int(region[2]) - inset)
-    left, right = x0, x1
-    blank = 0
-    pos = x0
-    while pos > lim0:
-        i = pos - 1
-        if colink[i]:
-            left = i
-            blank = 0
-        else:
-            blank += 1
-            if blank > gap:
-                break
-        pos -= 1
-    blank = 0
-    pos = x1
-    while pos < lim1:
-        i = pos
-        if colink[i]:
-            right = i + 1
-            blank = 0
-        else:
-            blank += 1
-            if blank > gap:
-                break
-        pos += 1
-    if (left, right) == (x0, x1):
-        return box
-    return (left, y0, right, y1)
-
-
-def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), line_h=0):
+def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     """Erase the lettering in `box` letter by letter, and paint nothing else.
 
     The old wipe painted a rectangle and then put the drawing back, which left a
@@ -1813,7 +1679,6 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), line_h=
         return None
     W, H = img.size
     x0, y0, x1, y1 = (int(v) for v in box)
-    x0b, y0b, x1b, y1b = x0, y0, x1, y1     # the line's own box, before the pad
     x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
     x1, y1 = min(W, x1 + pad), min(H, y1 + pad)
     if x1 - x0 < 8 or y1 - y0 < 8:
@@ -1859,10 +1724,6 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), line_h=
         # a letter is small; a fold, a guard rail or a tyre is not
         if h > 0.9 * bh or w > 0.9 * bw or h < 2:
             continue
-        # a mark at a size this line never used is something else: a number from
-        # the page furniture, a sign, or a neighbour's smaller text
-        if line_h and (h < 0.45 * line_h or h > 2.2 * line_h):
-            continue
         keep[sl] |= (lab[sl] == rid)
     if int(keep.sum()) < 12:
         return None
@@ -1886,7 +1747,6 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), line_h=
         if ix1 > ix0 and iy1 > iy0:
             keep[iy0:iy1, ix0:ix1] = False
     # never take the bubble's own outline with a letter that touches it
-    inset_mask = np.ones_like(ink)
     for (rx0, ry0, rx1, ry1) in regions:
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
@@ -1897,77 +1757,8 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), line_h=
         if mx1 > mx0 and my1 > my0:
             m[my0:my1, mx0:mx1] = True
             keep &= m
-            inset_mask = m
         break
     if int(keep.sum()) < 12:
-        return None
-    fill = np.zeros_like(keep)
-    paper_ref = float(ground)
-    if not dark_ground:
-        # White lettering with a dark outline is the opposite way round from the
-        # dark lettering everything above looks for: the letters are brighter
-        # than the bubble's paper and ringed by a soft grey rim, so the ink test
-        # finds only the rim and erasing it leaves the white letter standing as a
-        # white shape. That is chapter 36 page 9, still reading "WHY IS THAT SO?"
-        # in English under its Arabic.
-        #
-        # Bounded, because the first attempt at this ate 73,762 px on one page:
-        # the bubble is the inner contour of its own paper (the region cv2 would
-        # give as RETR_CCOMP, here the connected component of the paper mask), a
-        # mark only counts as a letter at 10 to 60 px of height and not strongly
-        # elongated, and the whole erase is refused if it would touch more than
-        # nine times the area of the line's own box.
-        cxi = min(max((x0b + x1b) // 2 - x0, 0), bw - 1)
-        cyi = min(max((y0b + y1b) // 2 - y0, 0), bh - 1)
-        _ring = np.zeros_like(inset_mask)
-        _rx0, _ry0 = max(0, x0b - 10 - x0), max(0, y0b - 10 - y0)
-        _rx1, _ry1 = min(bw, x1b + 10 - x0), min(bh, y1b + 10 - y0)
-        if _rx1 > _rx0 and _ry1 > _ry0:
-            _ring[_ry0:_ry1, _rx0:_rx1] = True
-        _ix0, _iy0 = max(0, x0b - x0), max(0, y0b - y0)
-        _ix1, _iy1 = min(bw, x1b - x0), min(bh, y1b - y0)
-        if _ix1 > _ix0 and _iy1 > _iy0:
-            _ring[_iy0:_iy1, _ix0:_ix1] = False
-        _ring &= inset_mask
-        paper_ref = float(np.median(crop[_ring])) if _ring.any() else ground
-        bubble_mask = _bubble_paper_contour(
-            crop, paper_ref, cxi, cyi,
-            limit=inset_mask if inset_mask.any() else None)
-        if bubble_mask is None:
-            log.info("no sensible bubble contour for outlined lettering, not guessed")
-        else:
-            bright = (crop > paper_ref + 8) & bubble_mask & inset_mask
-            blab, bn = ndimage.label(bright)
-            for rid, sl in enumerate(ndimage.find_objects(blab), start=1):
-                if sl is None:
-                    continue
-                comp = (blab[sl] == rid)
-                area = int(comp.sum())
-                h = sl[0].stop - sl[0].start
-                w = sl[1].stop - sl[1].start
-                if area < 40 or h < 10 or h > 60 or w > 6 * h:
-                    continue                  # not a letter
-                if (sl[0].start <= 1 or sl[1].start <= 1
-                        or sl[0].stop >= bh - 1 or sl[1].stop >= bw - 1):
-                    continue                  # runs off the crop: art or outline
-                full = (blab == rid)
-                med = float(np.median(crop[sl][comp]))
-                rim = ndimage.binary_dilation(full, iterations=3) & ~full
-                if rim.any() and float(np.median(crop[rim])) > med - 8:
-                    continue                  # nothing darker around it: a highlight
-                fill |= full | (ndimage.binary_dilation(full, iterations=4) & (crop < med - 6))
-            if fill.any():
-                log.info("erased %d px of outlined white lettering inside the bubble",
-                         int(fill.sum()))
-    if fill.any():
-        keep |= fill
-    # The bound the first attempt did not have: a letter-by-letter erase is a few
-    # times the line's own area, and anything past nine times is the erase
-    # walking into the drawing. Refuse the whole thing rather than paint a face.
-    line_area = max(1, (x1b - x0b) * (y1b - y0b))
-    if int(keep.sum()) > 9 * line_area:
-        log.warning("the erase would touch %d px, %d times the line's box of %d px: refused",
-                    int(keep.sum()), int(keep.sum() // line_area), line_area)
         return None
     ys, xs = np.nonzero(keep)
     # the core is the letters, the edge is the soft rim within two pixels of
@@ -1994,12 +1785,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), line_h=
     # gradient or a speed line across the panel is followed and a flat panel
     # stays flat
     paper_g = ndimage.median_filter(
-        np.where((strength >= 0.05) | fill, local, crop).astype(np.int16), size=15)
-    if fill.any():
-        # the inside of a white letter is bright paper, so a window centred on it
-        # measures the letter and paints it back in its own white. Fill the whole
-        # shape with the paper measured around the line instead.
-        paper_g = np.where(fill, np.int16(paper_ref), paper_g).astype(np.int16)
+        np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
     paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / flat_g), 0, 255)
     patch = crop_rgb.copy()
     patch[erase] = paper_map[erase].astype(np.uint8)
