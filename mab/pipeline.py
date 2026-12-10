@@ -1914,7 +1914,11 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # all stopped there and none of them could see the words. Widen the crop by
     # a quarter of the block's own height on each side, so a clipped line end is
     # inside it, and let the letter-shape tests decide what is lettering.
-    pad_x = max(int(pad), min(80, (y1 - y0) // 4))
+    # A quarter of the block's height was not enough: the words still ended on
+    # the crop's edge, and a mark that runs off the crop is skipped as art by
+    # design, so "USED" and "OWN" stayed whole. Half the block's width takes the
+    # whole line in, and the bubble's own inset is what bounds it.
+    pad_x = max(int(pad), min(160, (x1 - x0) // 2))
     pad_y = max(int(pad), min(24, (y1 - y0) // 16))
     x0, y0 = max(0, x0 - pad_x), max(0, y0 - pad_y)
     x1, y1 = min(W, x1 + pad_x), min(H, y1 + pad_y)
