@@ -1479,9 +1479,30 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # pages 11 and 13 of chapter 19 show "ALL" lettered large inside a
             # bubble next to the Arabic. Latin never belongs on the page, so it
             # is dropped from the line before it is drawn.
-            if re.search(r"[A-Za-z]", ar or ""):
+            if re.search(r"[A-Za-z]{2,}", ar or ""):
+                # a line that keeps English words inside it is not a translation:
+                # the model splits a phrase and translates half of it. Ask once
+                # more on its own, with nothing else in the request; if English
+                # is still in it, the balloon keeps its English and the report
+                # says so rather than putting a half-English line on the page.
+                _again = ""
+                if not fast_page():
+                    try:
+                        _again = translator.translate_alone(blk.text or "") or ""
+                    except Exception:  # noqa: BLE001 - a failed retry is not a stop
+                        _again = ""
+                _again = render.drop_missing(render.sanitize(_again or ""), cfg.font_path)
+                if _again and not re.search(r"[A-Za-z]{2,}", _again):
+                    ar = render.fit_for_bubble(_again)
+                    log.info("line kept english, retried it: %r -> %r",
+                             (blk.text or "")[:40], ar[:60])
+                else:
+                    ar = ""
+                    log.warning("line still carries english after a retry, left as drawn: %r",
+                                (blk.text or "")[:40])
+            elif re.search(r"[A-Za-z]", ar or ""):
                 ar = " ".join(re.sub(r"[A-Za-z]+", " ", ar).split())
-                log.info("dropped latin from a line: %r", ar[:60])
+                log.info("dropped a single latin letter from a line: %r", ar[:60])
             if not ar:
                 # the models answer nothing at all for a bare word, which left a
                 # bubble reading "YOU..." in English. One word with no sentence
