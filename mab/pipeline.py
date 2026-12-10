@@ -2244,8 +2244,8 @@ def _clusters(mask, cell: int = 40, minpx: int = 300) -> list:
     return sorted(found, key=lambda r: -r[4])
 
 
-def _blank_boxes(orig, out, boxes, ink: int = 40, min_ink: int = 80,
-                 keep: float = 0.12) -> list:
+def _blank_boxes(orig, out, boxes, ink: int = 12, min_ink: int = 80,
+                 keep: float = 0.15) -> list:
     """Areas this page painted that hold no lettering at all now.
 
     Erasing the English and drawing the Arabic are two steps, and a bubble that
@@ -2277,8 +2277,12 @@ def _blank_boxes(orig, out, boxes, ink: int = 40, min_ink: int = 80,
         px0, py0 = max(0, x0 - pad), max(0, y0 - pad)
         px1, py1 = min(W, x1 + pad), min(H, y1 + pad)
         # "lettering" is anything that is not the paper this box was filled
-        # with, not merely anything dark: a dark bubble's Arabic is light, and a
-        # dark test would read that bubble as full when it is empty
+        # with, not merely anything dark, and the bar is low on purpose: the
+        # English that gets erased and never replaced is often the faint kind
+        # (white lettering on a white bubble), and a forty-level test called that
+        # box empty before it was touched, so it was never put back. Twelve
+        # levels still leaves a bubble's own paper and its gradient alone, since
+        # both are on the same side of the test before and after.
         ref = float(np.median(na[y0:y1, x0:x1])) if (y1 > y0 and x1 > x0) else 255.0
         before = int((np.abs(oa[py0:py1, px0:px1] - ref) > ink).sum())
         if before < min_ink:
