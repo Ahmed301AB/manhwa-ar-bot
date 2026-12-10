@@ -1007,26 +1007,65 @@ def _counted_mask(img, orig, box):
     return out
 
 
-def _survived_ink(img, orig, box) -> tuple[int, int]:
-    """Ink inside a line's own box: (dark now, dark in the source)."""
+def _letter_ink(cur, src) -> int:
+    """Letter-shaped ink dark in both crops: small marks sitting on paper.
+
+    Everything else in a box belongs to the drawing: the dark mass above a
+    bubble, a fold, the balloon's own outline. They are dark in both images
+    because nothing was ever meant to change them, and counting them made the
+    erase look like it had failed in balloons it had cleared.
+    """
+    from scipy import ndimage
+    left = (cur < 150) & (src < 150)
+    if int(left.sum()) < 25:
+        return 0
+    lab, n = ndimage.label(left)
+    if not n:
+        return 0
+    sizes = np.bincount(lab.ravel())
+    objs = ndimage.find_objects(lab)
+    total = 0
+    for rid in range(1, n + 1):
+        if sizes[rid] < 25:
+            continue
+        sl = objs[rid - 1]
+        if sl is None:
+            continue
+        hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if hh > 80 or ww > 260:
+            continue
+        pad = max(6, hh // 2)
+        py0, py1 = max(0, sl[0].start - pad), min(src.shape[0], sl[0].stop + pad)
+        px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
+        if float((src[py0:py1, px0:px1] > 175).mean()) < 0.55:
+            continue
+        total += int(sizes[rid])
+    return total
+
+
+def _survived_ink(img, orig, box, area=None) -> tuple[int, int]:
+    """Letter-shaped ink inside the area the erase acted on.
+
+    Measured inside the paint box, not the block's own box: the wipe grows the
+    block to its whole bubble, and everything dark in that bigger box that was
+    never painted (the other lines, the art above it, the outline) counted as
+    English that survived.
+    """
     a = np.asarray(img.convert("L")).astype(np.int16)
     o = _gray(orig)
     if o is None:
         return 0, 0
     H, W = a.shape
-    x0, y0 = max(0, int(box[0])), max(0, int(box[1]))
-    x1, y1 = min(W, int(box[2])), min(H, int(box[3]))
+    x0, y0, x1, y1 = [int(v) for v in (area or box)]
+    bx0, by0 = max(0, int(box[0])), max(0, int(box[1]))
+    bx1, by1 = min(W, int(box[2])), min(H, int(box[3]))
+    x0, y0 = max(x0, bx0), max(y0, by0)
+    x1, y1 = min(x1, bx1), min(y1, by1)
     if x1 - x0 < 8 or y1 - y0 < 8:
         return 0, 0
     cur = a[y0:y1, x0:x1]
     src = o[y0:y1, x0:x1]
-    # only ink that sat on the bubble's paper counts: a box over the drawing has
-    # tens of thousands of dark pixels that the erase was never meant to touch,
-    # and they made the ratio say "not cleared" on bubbles that were cleared
-    from scipy import ndimage
-    on_paper = ndimage.binary_dilation(src > 175, iterations=2)
-    return (int(((cur < 150) & (src < 150) & on_paper).sum()),
-            int(((src < 150) & on_paper).sum()))
+    return _letter_ink(cur, src), int((src < 150).sum())
 
 
 def _stray_ink_pass(img, orig, regions, painted, number, rep):
@@ -1640,7 +1679,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 log.info("p%d: put back %d px of drawing the paint box cut", number, kept)
         # the erase is judged here, before any Arabic exists
         if orig is not None:
-            _left, _was = _survived_ink(img, orig, blk.box)
+            _left, _was = _survived_ink(img, orig, blk.box, paint)
             _ratio = (_left / float(_was)) if _was >= 60 else 0.0
             log.info("p%d: erase left %d of %d px of ink in the box at %s (%.0f%%)",
                      number, _left, _was, blk.box, 100 * _ratio)
