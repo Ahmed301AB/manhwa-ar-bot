@@ -2993,12 +2993,21 @@ def run(
             )
         left = [t for t in rep.leftover_english]
         allowed = int(os.environ.get("MAX_LEFTOVER_LINES", "3") or 3)
-        if len(left) > allowed:
+        if len(left) > allowed and not fast_page():
             pages = sorted({t.split(":")[0] for t in left})
             raise TranslationUnavailable(
                 f"{len(left)} line(s) still in English on {len(pages)} page(s) "
                 f"({', '.join(pages[:12])}): " + " | ".join(t[:50] for t in left[:4])
             )
+        elif len(left) > allowed:
+            # PAGE_FAST: the chapter ships with what it has. The lines that are
+            # still English are named in the report and in the note that goes out
+            # with the file, instead of the whole chapter dying for them.
+            pages = sorted({t.split(":")[0] for t in left})
+            log.warning("fast page: %d line(s) still in English on %d page(s) (%s); "
+                        "shipping anyway", len(left), len(pages), ", ".join(pages[:12]))
+            rep.notes.append(
+                f"{len(left)} سطر إنجليزي لسه باين في الفصل ({', '.join(pages[:12])})")
         elif left:
             log.warning("%d line(s) still in English, shipping anyway (allowed %d)", len(left), allowed)
             rep.notes.append(f"{len(left)} سطر إنجليزي لسه باين في الفصل")
