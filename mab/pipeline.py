@@ -931,7 +931,7 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
 # Judged here, the Arabic cannot pollute the count because it does not exist
 # yet, and only boxes the page already gave us are looked at, so the balloon's
 # outline and the art behind it never enter the measurement.
-ERASE_KEEP = 0.25
+ERASE_KEEP = 0.20
 
 
 def _survived_ink(img, orig, box) -> tuple[int, int]:
@@ -947,7 +947,13 @@ def _survived_ink(img, orig, box) -> tuple[int, int]:
         return 0, 0
     cur = a[y0:y1, x0:x1]
     src = o[y0:y1, x0:x1]
-    return int(((cur < 150) & (src < 150)).sum()), int((src < 150).sum())
+    # only ink that sat on the bubble's paper counts: a box over the drawing has
+    # tens of thousands of dark pixels that the erase was never meant to touch,
+    # and they made the ratio say "not cleared" on bubbles that were cleared
+    from scipy import ndimage
+    on_paper = ndimage.binary_dilation(src > 175, iterations=2)
+    return (int(((cur < 150) & (src < 150) & on_paper).sum()),
+            int(((src < 150) & on_paper).sum()))
 
 
 def _stray_ink_pass(img, orig, regions, painted, number, rep):
