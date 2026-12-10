@@ -1425,11 +1425,15 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # page; if one is not, the erase is thrown away and the English stays.
             _g = np.asarray(orig.convert("L"))[max(0, blk.y0):blk.y1, max(0, blk.x0):blk.x1]
             if _g.size and float((_g > 200).mean()) >= 0.55:
+                # the page as it stands before this erase: an earlier bubble's
+                # Arabic is already drawn on it, and comparing against the
+                # untouched page refused three good erases on chapter 24 page 2
+                _before_erase = img.copy()
                 _own = _erase_letters(img, orig, blk.box, regions=[blk.box], avoid=painted)
                 if _own is not None:
                     _allow = (max(0, blk.x0 - 8), max(0, blk.y0 - 8),
                               min(img.width, blk.x1 + 8), min(img.height, blk.y1 + 8))
-                    if _outside_unchanged(_own[0], orig, _allow):
+                    if _outside_unchanged(_own[0], _before_erase, _allow):
                         img = _own[0]
                         covered = _own
                         _erased = True
@@ -1759,9 +1763,10 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # the ring test: three pixels out from the erased letters must already be
     # the paper, or the erase left a rim of the English behind
     ring = ndimage.binary_dilation(erase, iterations=3) & ~ndimage.binary_dilation(erase, iterations=1)
-    if ring.any():
+    judge = ring & flat_mask
+    if judge.any():
         after = np.asarray(out.crop((x0, y0, x1, y1))).mean(axis=2)
-        off = float(np.abs(after[ring] - paper_g[ring]).mean())
+        off = float(np.abs(after[judge] - paper_g[judge]).mean())
         if off > 5.0:
             log.warning("erase left a %.0f grey rim around the letters at %s (%s ground)",
                         off, (x0, y0, x1, y1), "dark" if dark_ground else "light")
@@ -2130,6 +2135,51 @@ def _clusters(mask, cell: int = 40, minpx: int = 300) -> list:
             xs2 = [c[1] for c in comp]
             found.append((min(xs2), min(ys2), max(xs2) + 1, max(ys2) + 1, len(comp)))
     return sorted(found, key=lambda r: -r[4])
+
+
+def _blank_boxes(orig, out, boxes, ink: int = 40, min_ink: int = 80,
+                 keep: float = 0.12) -> list:
+    """Areas this page painted that hold no lettering at all now.
+
+    Erasing the English and drawing the Arabic are two steps, and a bubble that
+    gets the first without the second is a hole in the page: the reader sees a
+    whitened, empty balloon, which is worse than the English it replaced. The
+    log cannot answer for it, because a draw that lands outside the area it was
+    erasing is still a successful draw; only the page can. So every box the
+    page painted is measured against the untouched page, and one that held ink
+    and holds almost none now is a bubble that was emptied.
+
+    The test looks half a box further out than the painted box: the Arabic is
+    often drawn on the bubble rather than on the line's own box, and only an
+    area with no lettering anywhere near it counts as empty.
+    """
+    oa = _gray(orig)
+    if oa is None:
+        return []
+    na = np.asarray(out.convert("L")).astype(np.int16)
+    if na.shape != oa.shape:
+        return []
+    H, W = oa.shape
+    bad = []
+    for (x0, y0, x1, y1) in boxes or ():
+        x0, y0 = max(0, int(x0)), max(0, int(y0))
+        x1, y1 = min(W, int(x1)), min(H, int(y1))
+        if x1 - x0 < 6 or y1 - y0 < 6:
+            continue
+        pad = max(14, min(60, int(0.5 * min(x1 - x0, y1 - y0))))
+        px0, py0 = max(0, x0 - pad), max(0, y0 - pad)
+        px1, py1 = min(W, x1 + pad), min(H, y1 + pad)
+        # "lettering" is anything that is not the paper this box was filled
+        # with, not merely anything dark: a dark bubble's Arabic is light, and a
+        # dark test would read that bubble as full when it is empty
+        ref = float(np.median(na[y0:y1, x0:x1])) if (y1 > y0 and x1 > x0) else 255.0
+        before = int((np.abs(oa[py0:py1, px0:px1] - ref) > ink).sum())
+        if before < min_ink:
+            continue
+        after = int((np.abs(na[py0:py1, px0:px1] - ref) > ink).sum())
+        if after < keep * before:
+            bad.append((px0, py0, px1, py1, before))
+    return bad
 
 
 def _ink_check(orig: Image.Image, out: Image.Image, boxes: list, blocks: list | None = None,
@@ -3266,6 +3316,22 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # block claimed is the block's to repaint, so a bubble that was lettered
         # on purpose stays lettered, and only a pass that painted somewhere it
         # never claimed is undone.
+        # Nothing stays erased unless a line is drawn in its place. Every pass
+        # that paints also draws, but the draw can land outside the area that
+        # was erased, or a later pass can sweep over the Arabic it just drew,
+        # and the reader then gets a whitened, empty bubble. The page is what
+        # decides: a painted box that held ink and is blank now gets its
+        # original pixels back, English and all.
+        try:
+            _blank = _blank_boxes(img_orig, img, paint_boxes or ())
+        except Exception as exc:  # noqa: BLE001 - never stop a page for this
+            log.warning("p%d: the blank-bubble check failed: %s", number, exc)
+            _blank = []
+        for (bx0, by0, bx1, by1, was) in _blank:
+            img.paste(img_orig.crop((bx0, by0, bx1, by1)), (bx0, by0))
+            rep.notes.append(f"ص{number}: بالونة رجعت زي ما كانت، مفيش عربي اتكتب فيها")
+            log.warning("p%d: box (%d,%d)-(%d,%d) held %d px of ink and is blank now, "
+                        "english put back", number, bx0, by0, bx1, by1, was)
         for (x0, y0, x1, y1, px, kind) in [
             c for c in _ink_check(img_orig, img, paint_boxes, blocks, grounds)
             if c[4] >= 1500 and c[5] == "lost"
