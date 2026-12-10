@@ -1395,7 +1395,15 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     log.info("p%d: block grown to its bubble %s for the wipe",
                              number, (blk.x0, blk.y0, blk.x1, blk.y1))
         covered = None
-        if orig is not None:
+        _erased = False
+        if orig is not None and cfg.provider != "none" and in_bubble and bubbles:
+            # letter by letter, nothing painted: this is what the rectangle wipe
+            # left as grey ghosts and pale boxes
+            covered = _erase_letters(img, orig, blk.box, regions=bubbles)
+            if covered is not None:
+                _erased = True
+                log.info("p%d: erased the letters, no rectangle painted", number)
+        if covered is None and orig is not None:
             # The whole bubble first: its interior painted solid in its own paper
             # colour, so the name above the line the OCR read, the tail under it
             # and the ghost beside it all go before the Arabic is drawn.
@@ -1445,7 +1453,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if paint_boxes is not None:
             paint_boxes.append(paint)
         log.info("paint p%d box=%s", number, paint)
-        if orig is not None:
+        if orig is not None and not _erased:
             # a paint box is a rectangle and the drawing under it is not: the
             # trousers on chapter 25 page 8, the top-left arc of a bubble that
             # sits on a white panel. Ink that runs out of the box is the art,
@@ -1497,6 +1505,91 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             left[:] = [t for t in left if _skip_key(t) not in skipped]
     return img
 
+
+
+def _erase_letters(img, orig, box, regions=(), inset=4, pad=8):
+    """Erase the lettering in `box` letter by letter, and paint nothing else.
+
+    The old wipe painted a rectangle and then put the drawing back, which left a
+    pale rectangle wherever the paint box was larger than the paper under it, and
+    grey ghosts wherever a stroke reached outside the flood. This walks the ink
+    instead: a connected mark that is letter-sized and sits wholly inside the box
+    is a letter and is erased; a fold, a bubble outline or a piece of art is not
+    letter-sized and is left alone. A mark that runs off the edge of the crop is
+    art or the bubble's own outline, so it is never touched.
+
+    Where the block sits in a detected bubble, the erase is confined to the
+    bubble's inside with a 4 px inset, so a letter that touches the outline takes
+    nothing of the outline with it.
+
+    Returns (image, box_for_arabic, paper_colour, erased_box), or None when the
+    box holds no lettering the erase can trust. The caller then falls back to the
+    old covers.
+    """
+    from scipy import ndimage
+
+    if orig is None or not regions:
+        return None
+    W, H = img.size
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
+    x1, y1 = min(W, x1 + pad), min(H, y1 + pad)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    crop = np.asarray(img.crop((x0, y0, x1, y1)).convert("L")).astype(np.int16)
+    ink = crop < 140
+    if int(ink.sum()) < 12:
+        return None
+    lab, n = ndimage.label(ink)
+    if not n:
+        return None
+    objs = ndimage.find_objects(lab)
+    bh, bw = crop.shape
+    keep = np.zeros_like(ink)
+    for rid in range(1, n + 1):
+        sl = objs[rid - 1]
+        if sl is None:
+            continue
+        h = sl[0].stop - sl[0].start
+        w = sl[1].stop - sl[1].start
+        # a mark that runs off the crop is art or the bubble's outline
+        if sl[0].start <= 0 or sl[1].start <= 0 or sl[0].stop >= bh or sl[1].stop >= bw:
+            continue
+        # a letter is small; a fold, a guard rail or a tyre is not
+        if h > 0.9 * bh or w > 0.9 * bw or h < 2:
+            continue
+        comp = lab[sl] == rid
+        keep[sl] |= comp
+    if int(keep.sum()) < 12:
+        return None
+    # never take the bubble's own outline with a letter that touches it
+    for (rx0, ry0, rx1, ry1) in regions:
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
+            continue
+        m = np.zeros_like(ink)
+        mx0, my0 = max(0, int(rx0) + inset - x0), max(0, int(ry0) + inset - y0)
+        mx1, my1 = min(bw, int(rx1) - inset - x0), min(bh, int(ry1) - inset - y0)
+        if mx1 > mx0 and my1 > my0:
+            m[my0:my1, mx0:mx1] = True
+            keep &= m
+        break
+    ys, xs = np.nonzero(keep)
+    if not len(ys):
+        return None
+    paper = crop[crop > 200]
+    colour = (int(np.median(paper)),) * 3 if paper.size else (255, 255, 255)
+    # the old lettering is drawn with a white outline that is brighter than the
+    # paper and survives any stroke cover. It sits around the strokes, so it goes
+    # with them.
+    halo = ndimage.binary_dilation(keep, iterations=2) & (crop > colour[0] + 1)
+    erase = ndimage.binary_dilation(keep, iterations=1) | halo
+    patch = np.array(img.crop((x0, y0, x1, y1)))
+    patch[erase] = colour
+    out = img.copy()
+    out.paste(Image.fromarray(patch), (x0, y0))
+    out_box = (x0 + int(xs.min()), y0 + int(ys.min()), x0 + int(xs.max()) + 1, y0 + int(ys.max()) + 1)
+    return out, out_box, colour, out_box
 
 
 def _keep_art_ink(img, orig, paint, text_box, dark=150, pad=12, inner=None):
