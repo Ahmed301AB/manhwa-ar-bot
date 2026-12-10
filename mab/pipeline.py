@@ -825,14 +825,15 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
     "جيف ye i MA" with the tail of the English line still standing beside the
     Arabic. Ink that is dark in the source AND dark now is English nobody
     covered: the Arabic is dark now and light in the source, so it is never
-    touched, and a stroke that runs out of the bubble (its outline) is left
-    standing because it touches the crop's edge.
+    touched.
 
-    Only the boxes the Arabic was actually drawn in are protected from the
-    dark pass, not every paint box. A bubble that held two OCR blocks had its
-    interior paint skip the other block's box, so "JUST WAIT" survived above
-    the Arabic on chapter 25 page 4 and could not be covered here because the
-    bubble's paint box covered the whole bubble.
+    The regions swept are the detected bubbles AND every paint box a line was
+    lettered into. A bubble the detector misses - an ellipse sitting on dark
+    art, chapter 25 page 4 - was never swept at all, so its English stood above
+    the Arabic no matter what the paint and the restore did. Sweeping the paint
+    box covers it, and three rules keep that from eating the drawing inside a
+    wide box: only ink on paper (light in the source) is touched, only
+    letter-sized marks, and never inside a box the Arabic was drawn in.
     """
     from scipy import ndimage
 
@@ -863,7 +864,10 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
         # the outline is only a few levels brighter than the paper (232 vs 235
         # on chapter 25 page 29), so the margin has to be one level: a wider
         # margin can never be met on a light bubble and the ghost survives.
-        bright = cur > (_paper + 1)
+        bright = (cur > (_paper + 1)) & (src > 175)
+        # ink that sits on the artist's paper, not on a dark mass: a paint box
+        # wide enough to hold a missed bubble also holds the art beside it
+        on_paper = ndimage.binary_dilation(src > 175, iterations=2)
         # never touch dark ink inside a box the Arabic was drawn in: covering
         # it left holes in the lettering. The bright half of the mask is kept
         # inside every paint box on purpose: the Arabic is dark, so the only
@@ -885,11 +889,23 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
         edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
         touch = set(np.unique(lab[edge & left]).tolist()) - {0}
         sizes = np.bincount(lab.ravel())
+        objs = ndimage.find_objects(lab)
         keep = np.zeros_like(left)
         for rid in range(1, n + 1):
             if rid in touch or sizes[rid] < 30:
                 continue
-            keep |= lab == rid
+            sl = objs[rid - 1]
+            if sl is None:
+                continue
+            h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            # a letter is small; a fold, a guard rail or a tyre is not
+            if h > 80 or w > 160:
+                continue
+            comp = lab[sl] == rid
+            # and it has to sit on paper, not on the drawing under a wide box
+            if float(on_paper[sl][comp].mean()) < 0.7:
+                continue
+            keep[sl] |= comp
         if int(keep.sum()) < 60:
             continue
         light = cur[cur > 200]
@@ -2805,8 +2821,11 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # otherwise Arabic bubble: clear those leftovers here, last
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
         try:
-            img = _leftover_ink_pass(img, img_orig, bubbles or (), paint_boxes, number, rep,
-                                    drawn=painted)
+            # the paint boxes are swept too: a bubble the detector missed has
+            # no region of its own, and its English is inside a box we painted
+            _sweep = list(bubbles or ()) + list(paint_boxes or ())
+            img = _leftover_ink_pass(img, img_orig, _sweep, paint_boxes, number, rep,
+                                     drawn=painted)
         except Exception as exc:  # noqa: BLE001 - never stop a page for this
             log.warning("p%d: the leftover-ink sweep failed: %s", number, exc)
         # the art check runs after every change to the page: ink that went away
