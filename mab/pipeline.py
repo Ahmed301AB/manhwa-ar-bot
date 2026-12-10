@@ -48,32 +48,24 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
     verify, retry = _OneShot(f"p{number} verify"), _OneShot(f"p{number} retry")
     if not verify.take():
         return img, blocks
-    # Read the page as it is now, not the source: a bubble that got Arabic drawn
-    # on top of its English looks lettered to the ink detector on the source, so
-    # the only way to catch it is to OCR what was actually rendered. Latin words
-    # still on the page, inside a bubble, are the miss.
+    # The rendered-page read was tried here and taken back out: on chapter 24
+    # page 3 it found the Latin it was looking for, wiped a bubble that already
+    # held correct Arabic, and left the English showing with no Arabic on top.
+    # A verification that can turn a good page into a broken one is worse than
+    # no verification, so the source-ink check stays until the rendered-page
+    # read can prove it never clears a line it cannot replace.
     try:
-        seen = ocr.find_blocks(img, cfg)
+        missing = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
-        log.warning("p%d: the rendered-page read failed: %s", number, exc)
-        seen = []
-    missing = []
-    for b in seen or ():
-        words = re.findall(r"[A-Za-z]{3,}", b.text or "")
-        if len(words) < 2:
-            continue
-        if bubbles and not _inside_bubble(img_orig, b.box, bubbles):
-            continue
-        missing.append(b)
+        log.warning("p%d: the verification pass failed: %s", number, exc)
+        missing = []
     if missing:
         missing = _drop_nested(_merge_overlaps(missing, img_orig))
-    log.info("fast page %d: verification pass read the rendered page and found "
-             "%d bubble(s) still in latin", number, len(missing))
+    log.info("fast page %d: verification pass found %d line(s) still in latin",
+             number, len(missing))
     if missing and retry.take():
         rep.blocks += len(missing)
-        # a fresh painted list: these boxes are already lettered by definition,
-        # and the cover has to be allowed to repaint them
-        img = _letter_blocks(img, missing, cfg, translator, rep, number, [], stats,
+        img = _letter_blocks(img, missing, cfg, translator, rep, number, painted, stats,
                              paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
         blocks = blocks + missing
     log.info("fast page %d: one verify, one retry, %d line(s) left in the report",
