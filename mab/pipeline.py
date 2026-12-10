@@ -1568,6 +1568,19 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     letter-sized and is left alone. A mark that runs off the edge of the crop is
     art or the bubble's own outline, so it is never touched.
 
+    Which way round the ground is comes from the crop's own median: a dark bubble
+    with light lettering is as ordinary in a manhwa as a white one, and every
+    test here used to assume white paper. On a dark ground the letters are the
+    bright marks, the dark ground is flooded from the box centre and stops at the
+    bubble's light border, and the fill is the dark ground's own colour, never
+    white.
+
+    How much of a letter is taken comes from its strength, not a fixed threshold:
+    alpha is how far a pixel sits from the local paper towards the ink, the core
+    is alpha above a half, and the soft edge is everything above a twentieth
+    within two pixels of the core. That edge is the anti-aliased and JPEG-ed rim
+    that used to survive as a faint ghost of the English under the Arabic.
+
     Where the block sits in a detected bubble, the erase is confined to the
     bubble's inside with a 4 px inset, so a letter that touches the outline takes
     nothing of the outline with it.
@@ -1586,15 +1599,34 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     x1, y1 = min(W, x1 + pad), min(H, y1 + pad)
     if x1 - x0 < 8 or y1 - y0 < 8:
         return None
-    crop = np.asarray(img.crop((x0, y0, x1, y1)).convert("L")).astype(np.int16)
-    ink = crop < 140
+    crop_rgb = np.asarray(img.crop((x0, y0, x1, y1)))
+    crop = crop_rgb.mean(axis=2).astype(np.int16)
+    bh, bw = crop.shape
+    ground = float(np.median(crop))
+    dark_ground = ground < 110
+    # The local paper has to be measured with the letters taken out first: a
+    # 15 px window centred in a thick stroke is mostly stroke, so its median is
+    # the ink's own grey and the fill painted the letters back with their own
+    # colour. The crude pass below is relative to the crop's own median, which is
+    # the paper on any bubble that holds a line of text; those pixels are
+    # replaced by that paper, and the window is measured again.
+    crude = (crop > ground + 40) if dark_ground else (crop < ground - 40)
+    base = np.where(crude, np.int16(ground), crop).astype(np.int16)
+    local = ndimage.median_filter(base, size=15).astype(np.int16)
+    if dark_ground:
+        ink = (crop > local + 40) & (crop > 60)
+        top = float(np.percentile(crop, 98))
+        strength = np.clip((crop - local) / max(1.0, top - float(np.median(local))), 0.0, 1.0)
+    else:
+        ink = (crop < local - 40) & (crop < 200)
+        low = float(np.percentile(crop, 2))
+        strength = np.clip((local - crop) / max(1.0, float(np.median(local)) - low), 0.0, 1.0)
     if int(ink.sum()) < 12:
         return None
     lab, n = ndimage.label(ink)
     if not n:
         return None
     objs = ndimage.find_objects(lab)
-    bh, bw = crop.shape
     keep = np.zeros_like(ink)
     for rid in range(1, n + 1):
         sl = objs[rid - 1]
@@ -1608,10 +1640,21 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
         # a letter is small; a fold, a guard rail or a tyre is not
         if h > 0.9 * bh or w > 0.9 * bw or h < 2:
             continue
-        comp = lab[sl] == rid
-        keep[sl] |= comp
+        keep[sl] |= (lab[sl] == rid)
     if int(keep.sum()) < 12:
         return None
+    if dark_ground:
+        # the dark ground flooded from the box centre, stopping at the bubble's
+        # light border: a bright mark outside that panel is art, not a letter
+        dark = (crop < local + 40) & (strength < 0.05)
+        dlab, dn = ndimage.label(dark)
+        cyi = min(max((y0 + y1) // 2 - y0, 0), bh - 1)
+        cxi = min(max((x0 + x1) // 2 - x0, 0), bw - 1)
+        idx = int(dlab[cyi, cxi])
+        if dn and idx:
+            keep &= ndimage.binary_fill_holes(dlab == idx)
+            if int(keep.sum()) < 12:
+                return None
     # never erase inside a box Arabic was already drawn in: that is our own
     # lettering, not the English we came to remove
     for (ax0, ay0, ax1, ay1) in avoid or ():
@@ -1631,27 +1674,46 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
             m[my0:my1, mx0:mx1] = True
             keep &= m
         break
-    ys, xs = np.nonzero(keep)
-    if not len(ys):
+    if int(keep.sum()) < 12:
         return None
-    paper = crop[crop > 200]
-    colour = (int(np.median(paper)),) * 3 if paper.size else (255, 255, 255)
-    # the old lettering is drawn with a white outline that is brighter than the
-    # paper and survives any stroke cover. It sits around the strokes, so it goes
-    # with them.
-    halo = ndimage.binary_dilation(keep, iterations=2) & (crop > colour[0] + 1)
-    # the strokes are anti-aliased and JPEG-ed, so a grey ring of 140 to paper
-    # sits just outside them: too light to count as ink, too dark to count as
-    # the halo, and it survived the erase as a faint ghost of the English under
-    # the Arabic ("هل جاءت لرؤية طبيب؟" on chapter 24 page 2). Two pixels out
-    # from a stroke and no further, so the bubble's own ring and the drawing keep
-    # their distance: `keep` is already held 4 px inside the bubble.
-    ring = ndimage.binary_dilation(keep, iterations=2) & (crop < colour[0] - 6)
-    erase = ndimage.binary_dilation(keep, iterations=1) | halo | ring
-    patch = np.array(img.crop((x0, y0, x1, y1)))
-    patch[erase] = colour
+    ys, xs = np.nonzero(keep)
+    # the core is the letters, the edge is the soft rim within two pixels of
+    # them: alpha a twentieth and up, no wider, so nothing of the paper beyond
+    # the letter's own halo is touched
+    core = keep
+    edge = (strength >= 0.05) & ndimage.binary_dilation(core, iterations=2) & ~core
+    erase = core | edge
+    # the fill is the local paper, per pixel, so a gradient or a shaded panel is
+    # filled with its own paper and not with a flat colour picked once
+    flat_mask = strength < 0.05
+    if int(flat_mask.sum()) >= 50:
+        flat = np.median(crop_rgb[flat_mask].astype(np.float32), axis=0)
+    else:
+        flat = np.array([ground, ground, ground], dtype=np.float32)
+    flat_g = max(1.0, float(flat.mean()))
+    # the paper under the letters, again with the letters neutralised, so a
+    # gradient or a speed line across the panel is followed and a flat panel
+    # stays flat
+    paper_g = ndimage.median_filter(
+        np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
+    paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / flat_g), 0, 255)
+    patch = crop_rgb.copy()
+    patch[erase] = paper_map[erase].astype(np.uint8)
     out = img.copy()
     out.paste(Image.fromarray(patch), (x0, y0))
+    colour = tuple(int(v) for v in flat)
+    # the ring test: three pixels out from the erased letters must already be
+    # the paper, or the erase left a rim of the English behind
+    ring = ndimage.binary_dilation(erase, iterations=3) & ~ndimage.binary_dilation(erase, iterations=1)
+    if ring.any():
+        after = np.asarray(out.crop((x0, y0, x1, y1))).mean(axis=2)
+        off = float(np.abs(after[ring] - paper_g[ring]).mean())
+        if off > 5.0:
+            log.warning("erase left a %.0f grey rim around the letters at %s (%s ground)",
+                        off, (x0, y0, x1, y1), "dark" if dark_ground else "light")
+    if dark_ground:
+        log.info("erased %d px of light lettering on a dark ground, ground spread %.0f",
+                 int(erase.sum()), float(crop[flat_mask].std()) if flat_mask.any() else 0.0)
     out_box = (x0 + int(xs.min()), y0 + int(ys.min()), x0 + int(xs.max()) + 1, y0 + int(ys.max()) + 1)
     return out, out_box, colour, out_box
 
