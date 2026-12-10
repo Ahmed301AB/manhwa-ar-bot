@@ -683,6 +683,16 @@ def draw_arabic(
                     number, font.size, en_h, text[:40])
         return False
     y = y0 + max(0, (box_h - need_h) // 2)
+    # What the renderer actually paints, measured on the image, so a draw that
+    # returns true and lands somewhere else can be told from one that never
+    # landed at all. A box given to the renderer is a request, not a result.
+    _snap = None
+    _p0 = (max(0, x0 - 40), max(0, y0 - 40),
+           min(img.width, x1 + 40), min(img.height, y1 + 40))
+    try:
+        _snap = np.asarray(img.crop(_p0)).astype(np.int16)
+    except Exception:  # noqa: BLE001 - the log line below is a diagnostic only
+        _snap = None
     for line in lines:
         draw.text(
             ((x0 + x1) / 2, y),
@@ -693,4 +703,19 @@ def draw_arabic(
             **_draw_args(),
         )
         y += int(font.size * LINE_SPACING)
+    if _snap is not None:
+        try:
+            _now = np.asarray(img.crop(_p0)).astype(np.int16)
+            _d = (np.abs(_now - _snap).sum(axis=2) > 0)
+            if _d.any():
+                ys, xs = np.nonzero(_d)
+                log.info("p%d: painted %d px at (%d,%d)-(%d,%d), asked for box %s on a %dx%d page",
+                         number, int(_d.sum()), _p0[0] + int(xs.min()), _p0[1] + int(ys.min()),
+                         _p0[0] + int(xs.max()) + 1, _p0[1] + int(ys.max()) + 1,
+                         (x0, y0, x1, y1), img.width, img.height)
+            else:
+                log.warning("p%d: draw returned true and painted nothing, box %s on a %dx%d page",
+                            number, (x0, y0, x1, y1), img.width, img.height)
+        except Exception:  # noqa: BLE001
+            pass
     return True

@@ -1525,6 +1525,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     for blk, ar, box, colour, paint in jobs:
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         box = _clip_to_bubble(box, bubbles)
+        log.info("p%d: erase box %s, draw box %s, page %dx%d",
+                 number, paint, box, img.width, img.height)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, bubbles), number=number,
                               ceiling=blk.box, orig_arr=_gray(orig)):
