@@ -2060,14 +2060,14 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # stays flat
     paper_g = ndimage.median_filter(
         np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
-    # the fill may not be brighter than the paper beside the letters: the white
-    # halo was voting for itself through the 15 px window and the fill followed
-    # it, which is how a white ghost outlived its letters
-    if not dark_ground:
-        paper_g = np.minimum(paper_g, np.int16(round(_paper_lvl)))
-    else:
-        paper_g = np.maximum(paper_g, np.int16(round(_paper_lvl)))
-    paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / flat_g), 0, 255)
+    # the fill follows the paper beside each letter, pixel by pixel: the 15 px
+    # window let the white halo vote for itself and the fill came out white,
+    # and capping it at one level for the whole box left a bright outline on a
+    # balloon whose wash runs light to dark. _p0 is the windowed percentile,
+    # measured before the halo is taken, so it is the paper at that pixel.
+    paper_g = _p0
+    _ref = max(1.0, float(np.median(_p0)))
+    paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / _ref), 0, 255)
     patch = crop_rgb.copy()
     patch[erase] = paper_map[erase].astype(np.uint8)
     out = img.copy()
