@@ -31,6 +31,47 @@ class TranslationUnavailable(RuntimeError):
     """No engine could translate: the chapter must fail instead of shipping."""
 
 
+_STATUS_HOOK = None
+
+
+def set_status_hook(fn) -> None:
+    """Let the runner show a pool switch in the chat the user is watching.
+
+    The user asked to see it while the chapter runs, not in a log and not in a
+    note at the end: the runner hands in a function that edits the status message
+    it already has, and a switch calls it once.
+    """
+    global _STATUS_HOOK
+    _STATUS_HOOK = fn
+
+
+def _status(text: str) -> None:
+    if _STATUS_HOOK is None:
+        return
+    try:
+        _STATUS_HOOK(text)
+    except Exception as exc:  # noqa: BLE001 - a status line never stops a chapter
+        log.warning("status message failed: %s", exc)
+
+
+class PoolFailed(RuntimeError):
+    """One pool gave up on this batch and the chain should carry the lines on.
+
+    A daily allocation running out was the only failure the chain knew how to
+    step past, so a pool that timed out or answered nonsense killed the whole
+    batch instead: the four ready pools in the preflight became one pool in
+    practice, and 106 lines of chapter 36 fell through to the plain machine pass
+    while cloudflare2, gemini and groq were never called. The reason travels with
+    the exception, because the old message ended in an empty string.
+    """
+
+    def __init__(self, pool: str, reason: str = ""):
+        reason = (reason or "").strip() or "no reason recorded"
+        super().__init__(f"{pool} kept failing: {reason}")
+        self.pool = pool
+        self.reason = reason
+
+
 class PoolSpent(RuntimeError):
     """One pool's day is gone, so the batch belongs to the next pool.
 
@@ -594,8 +635,7 @@ class Translator:
             time.sleep(4)
         # out of budget: stop paying the model walk on every batch of the chapter
         # for two minutes, then let a later page try the engine again
-        self._mark_down(120)
-        raise RuntimeError(f"Gemini kept failing: {last}")
+        raise PoolFailed("gemini", last)
 
     READ_PROMPT = (
         "This is a crop from a manhwa page. Transcribe the English lettering "
@@ -751,7 +791,7 @@ class Translator:
                     time.sleep(wait)
                     continue
                 raise
-        raise RuntimeError(f"pollinations kept failing: {last}")
+        raise PoolFailed("pollinations", last)
 
     def _google_free_one(self, text: str) -> str:
         r = self.session.get(
@@ -834,6 +874,10 @@ class Translator:
                 tmo = locals().get("tmo", 0) + 1
                 log.warning("%s read timed out (%d), asking again", prov.name, tmo)
                 if tmo >= 3 or time.time() >= deadline:
+                    # the reason has to survive: a timeout used to leave `last`
+                    # empty, which is why the log said "kept failing: " and
+                    # nothing else
+                    last = f"{tmo} read timeout(s) in a row"
                     break
                 continue
             self._count_call(prov.model, "translate", r.status_code)
@@ -886,8 +930,7 @@ class Translator:
                 last = f"HTTP {r.status_code} on {prov.name}"
                 break
             raise RuntimeError(f"{prov.name} error HTTP {r.status_code}: {(r.text or '')[:200]}")
-        self._mark_down(120)
-        raise RuntimeError(f"{prov.name} kept failing: {last}")
+        raise PoolFailed(prov.name, last)
 
     def _translate_chunk(self, texts: list[str]) -> list[str]:
         """Ask the first pool that still has its day.
@@ -921,6 +964,20 @@ class Translator:
                     "%s is out of its daily allocation (%s); the next %d line(s) go to %s",
                     exc.pool, exc.detail[:160], len(texts), nxt,
                 )
+                _status(f"⚠️ {exc.pool} خلص رصيده، بحوّل على {nxt}")
+            except PoolFailed as exc:
+                # a pool that times out or answers nonsense is retired for the
+                # chapter like a spent one: the same lines go to the next pool
+                # instead of falling through to the machine pass
+                nxt = self._retire(exc.pool)
+                if nxt is None:
+                    self._mark_down(120)
+                    _status("❌ كل المزوّدين وقفوا، مش هقدر أكمّل بالعربي. "
+                            "جرّب تاني بعد شوية أو ابعتلي مفتاح تاني.")
+                    raise RuntimeError(str(exc)) from None
+                log.warning("%s could not answer (%s); the next %d line(s) go to %s",
+                            exc.pool, exc.reason[:160], len(texts), nxt)
+                _status(f"⚠️ {exc.pool} وقف، بحوّل على {nxt}")
 
     def _dispatch(self, texts: list[str], spec) -> list[str]:
         name = self.pool

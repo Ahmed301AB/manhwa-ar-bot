@@ -22,6 +22,7 @@ import requests
 from .config import Config
 from . import providers
 from .pipeline import run
+from . import translate
 
 log = logging.getLogger("mab.job_runner")
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -165,6 +166,9 @@ def main() -> int:
     # say something the second we start: the runner is cold, and two minutes of
     # silence while tesseract installs reads as broken
     chat.edit("⏳ استلمت الشابتر، بجهّز السيرفر السريع وأبدأ الترجمة…")
+    # a provider that stops is said in this same message while the chapter runs,
+    # so he is not left wondering why it slowed down or where the lines went
+    translate.set_status_hook(chat.edit)
     last = {"pct": -1, "at": 0.0}
 
     def progress(i, total):

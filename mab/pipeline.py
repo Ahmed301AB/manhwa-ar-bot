@@ -3521,6 +3521,10 @@ def run(
         # page loop; whatever is left after the last page fails the chapter with
         # a count, and no PDF is built.
         missed = getattr(translator, "untranslated", None) or []
+        # a line no pool could translate belongs in the PDF's own note, not only
+        # in a warning: it is the one place a reader can see what was left out
+        for _t in missed:
+            rep.notes.append(f"سطر من غير ترجمة: {_t[:60]}")
         if not page_files:
             raise RuntimeError("no usable page images")
         rep.pages_in_pdf = len(page_files)
