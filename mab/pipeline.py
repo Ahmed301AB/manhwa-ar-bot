@@ -871,7 +871,22 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
         bright = (cur > (_paper + 1)) & (src > 175)
         # ink that sits on the artist's paper, not on a dark mass: a paint box
         # wide enough to hold a missed bubble also holds the art beside it
-        on_paper = ndimage.binary_dilation(src > 175, iterations=2)
+        # Only the inside of the bubble counts as paper. The largest light area
+        # of the region is the bubble's own interior; a face, a jacket or a
+        # guard rail beside it is a separate, darker region, so a component that
+        # sits on one of those is never swept. An earlier version used every
+        # light pixel in the box, which counts skin as paper, and it painted a
+        # grey blotch across a face on page 2 of chapter 24. No fix may damage
+        # art.
+        _light_src = src > 175
+        _lab, _n = ndimage.label(_light_src)
+        if _n:
+            _sizes = np.bincount(_lab.ravel())
+            _sizes[0] = 0
+            _inside_bubble = _lab == int(_sizes.argmax())
+        else:
+            _inside_bubble = np.zeros_like(_light_src)
+        on_paper = ndimage.binary_dilation(_inside_bubble, iterations=2)
         # never touch dark ink inside a box the Arabic was drawn in: covering
         # it left holes in the lettering. The bright half of the mask is kept
         # inside every paint box on purpose: the Arabic is dark, so the only
