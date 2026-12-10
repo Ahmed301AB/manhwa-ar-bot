@@ -350,32 +350,24 @@ def _ink_height(arr, box, dark: int = 140) -> int:
     x1, y1 = min(arr.shape[1], x1), min(arr.shape[0], y1)
     if x1 - x0 < 4 or y1 - y0 < 4:
         return 0
-    rows = (arr[y0:y1, x0:x1] < dark).sum(axis=1)
-    # Split the ink into lines on a real gap. Two lines of English touch at
-    # their descenders, and reading the whole block as one band made a 200 px
-    # two-line box "197 px of English letter", so the floor demanded an Arabic
-    # line that no bubble could hold and the line was left in English.
-    bands, run, gap = [], 0, 0
-    for v in rows:
-        if v >= 2:
-            if gap and run:
-                bands.append(run)
-                run = 0
-            gap = 0
-            run += 1
-        elif run:
-            gap += 1
-            if gap >= 3:
-                bands.append(run)
-                run = 0
-                gap = 0
-    if run:
-        bands.append(run)
-    bands = [b for b in bands if b >= 3]
-    if not bands:
+    # One line's height, not the block's. A row projection merges two lines of
+    # lettering whenever their descenders touch, which made a 200 px two-line box
+    # read as "197 px of English letter" and the floor then demanded a line no
+    # bubble could hold. Measured per column instead: the longest unbroken
+    # vertical run in a column is one line of ink, because the gap between two
+    # lines breaks it, and the third quartile of those is the cap height.
+    ink = arr[y0:y1, x0:x1] < dark
+    if not ink.any():
         return 0
-    bands.sort()
-    return int(bands[len(bands) // 2])     # a typical line, not the tallest
+    run = np.zeros(ink.shape[1], dtype=np.int32)
+    longest = np.zeros(ink.shape[1], dtype=np.int32)
+    for y in range(ink.shape[0]):
+        run = (run + 1) * ink[y]
+        longest = np.maximum(longest, run)
+    runs = longest[longest >= 3]
+    if not runs.size:
+        return 0
+    return int(np.percentile(runs, 75))
 
 
 def _safe_rect(win, box, limit=None, paper: float = 0.9):
@@ -605,7 +597,7 @@ def draw_arabic(
         while spill > 0.005 and squeeze > 0.45:
             squeeze -= 0.05
             smaller = fit(draw, text, font_path, max(20, int(box_w * squeeze)),
-                          max(12, int(box_h * squeeze)), min_size=5)
+                          max(12, int(box_h * squeeze)), min_size=5, max_size=400)
             if smaller is None:
                 break
             fitted = smaller
