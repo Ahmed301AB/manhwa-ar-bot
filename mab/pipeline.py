@@ -35,6 +35,20 @@ class _OneShot:
         return True
 
 
+def _drawn_on(number: int, box) -> bool:
+    """True when this page already drew Arabic into this box or most of it."""
+    x0, y0, x1, y1 = box
+    area = max(1, (x1 - x0) * (y1 - y0))
+    for (num, b), _ in list(_DRAWN.items()):
+        if num != number:
+            continue
+        ox = max(0, min(x1, b[2]) - max(x0, b[0]))
+        oy = max(0, min(y1, b[3]) - max(y0, b[1]))
+        if (ox * oy) / area >= 0.2:
+            return True
+    return False
+
+
 def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, paint_boxes,
                   bubbles, grounds, stats):
     """One verification pass, one retry, then the page is finished.
@@ -59,18 +73,26 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
     # to find it is to OCR what was actually rendered. The guard: the replacement
     # Arabic is fetched first, and a bubble whose replacement comes back empty is
     # never touched. Nothing is wiped before the Arabic that replaces it is held.
+    # The candidate list comes from the source page, not from a read of the drawn
+    # one. The drawn-page read missed the worst bubbles (chapter 24 p3 "IT'S THE
+    # VAN!", p4 "JUST WAIT", p8 "WHERE IS HE?!!"), so a retry aimed at its list
+    # never ran for them. The source read finds them; the boxes this page already
+    # lettered are taken out, so a bubble that has Arabic is never a candidate.
     try:
-        seen = ocr.find_blocks(img, cfg)
+        seen = ocr.find_blocks(img_orig, cfg)
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
-        log.warning("p%d: the rendered-page read failed: %s", number, exc)
+        log.warning("p%d: the source-page read failed: %s", number, exc)
         seen = []
-    ready = []
+    ready, cands = [], 0
     for b in seen or ():
         words = re.findall(r"[A-Za-z]{3,}", b.text or "")
         if len(words) < 2:
             continue
+        if _drawn_on(number, b.box):
+            continue
         if bubbles and not _inside_bubble(img_orig, b.box, bubbles):
             continue
+        cands += 1
         try:
             got = translator.translate([b.text or ""]) or [""]
         except Exception as exc:  # noqa: BLE001 - no replacement, no wipe
@@ -92,8 +114,9 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
         ready.append(b)
     if ready:
         ready = _drop_nested(_merge_overlaps(ready, img_orig))
-    log.info("fast page %d: rendered-page check found %d bubble(s) in latin, "
-             "%d with a replacement in hand", number, len(seen or ()), len(ready))
+    log.info("fast page %d: source check found %d latin block(s), %d not yet "
+             "lettered, %d with a replacement in hand",
+             number, len(seen or ()), cands, len(ready))
     if ready and retry.take():
         rep.blocks += len(ready)
         # a fresh painted list: these boxes are already lettered by definition,
@@ -1387,6 +1410,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                               ceiling=blk.box):
             rep.translated += 1
             drawn.append(box)
+            _DRAWN[(number, tuple(blk.box))] = True
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
             # paint that stays behind with nothing drawn in it is a hole in the
@@ -2020,6 +2044,10 @@ def _overlaps_bubble(box, regions, frac: float = 0.25) -> bool:
 # The guarded verification puts the replacement here BEFORE anything is wiped, so
 # a bubble is only ever cleared when the Arabic that replaces it is in hand.
 _PREDRAWN: dict = {}
+# every box this run actually drew Arabic into, by page. The verification
+# reads the untouched source page and skips these: a box that was lettered
+# has its English gone by definition, so it is not a bubble to rescue.
+_DRAWN: dict = {}
 
 
 def _bubble_region_for(box, regions):

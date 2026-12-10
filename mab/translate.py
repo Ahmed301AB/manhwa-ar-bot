@@ -247,6 +247,9 @@ class Translator:
             self._chain = [self._provider]
         self._pools = resolve_chain(self._chain)
         self._pool = 0
+        # the pool that answered most recently: a rescue starts there instead of
+        # at the top of the chain, so it does not pay the early pools' timeouts
+        self._last_ok = 0
         self._spent = set()
         self._pool_lock = threading.Lock()
         self._spec = self._pools[0]
@@ -907,7 +910,9 @@ class Translator:
                                 here, problem, len(texts), nxt)
                     continue
             try:
-                return self._dispatch(texts, spec)
+                out = self._dispatch(texts, spec)
+                self._last_ok = self._pool
+                return out
             except PoolSpent as exc:
                 nxt = self._retire(exc.pool)
                 if nxt is None:
@@ -1002,8 +1007,11 @@ class Translator:
         if not text or self._is_down():
             return ""
         here = self._pool
+        start = self._last_ok if 0 <= self._last_ok < len(self._chain) else 0
+        order = [(start + k) % len(self._chain) for k in range(len(self._chain))]
         try:
-            for i, name in enumerate(self._chain):
+            for i in order:
+                name = self._chain[i]
                 if name in self._spent:
                     continue
                 with self._pool_lock:
@@ -1017,6 +1025,7 @@ class Translator:
                 if _ARABIC.search(ar):
                     self.cache[self._key(text)] = ar
                     self.fallback_used += 1
+                    self._last_ok = i
                     log.info("rescue on %s answered %r", name, text[:40])
                     return ar
         finally:
