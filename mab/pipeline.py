@@ -3631,6 +3631,12 @@ def run(
                 _drain(all_pages=True)
         finally:
             pool.shutdown(wait=not skipped_budget, cancel_futures=bool(skipped_budget))
+        # every page is drawn from here on. A translate call that is still in
+        # flight when this lands can fail with every pool out, and telling the
+        # reader "every provider is down" over a chapter he already has is worse
+        # than the failure itself: chapter 37 shipped its PDF and then had its
+        # status message turn red by one straggler call three seconds later.
+        getattr(translator, "close", lambda: None)()
         rep.pages_used = used
         # a chapter that still holds English inside a bubble is the exact thing
         # that was rejected on 8 Dec. Every line gets its solo retries inside the

@@ -297,6 +297,10 @@ class Translator:
         self._dropped = set()
         self._strikes: dict[str, int] = {}
         self._benched_until: dict[str, float] = {}
+        # set once every page has been drawn: a call that fails after that has
+        # nothing left to letter, and an alarm about it reaches a reader whose
+        # chapter is already in his hands
+        self.closing = False
         self._pool_lock = threading.Lock()
         self._spec = self._pools[0]
         # model calls are paced and a refused model cools down instead of dying:
@@ -319,6 +323,10 @@ class Translator:
     def pool_spec(self):
         """The provider behind the pool answering right now."""
         return self._pools[self._pool]
+
+    def close(self) -> None:
+        """The chapter is drawn: a late failure is a straggler, not an outage."""
+        self.closing = True
 
     def _out(self, name: str) -> bool:
         """A pool this run has finished with: its day is gone, or it was dropped."""
@@ -1041,6 +1049,16 @@ class Translator:
                 nxt = self._bench(exc.pool, exc.reason)
                 if nxt is None:
                     self._mark_down(120)
+                    if self.closing:
+                        # every page is already drawn, so this call is a
+                        # straggler: saying "every provider is down" now lands
+                        # on a chapter the reader already has
+                        log.warning("no pool left for %d line(s) and the chapter is "
+                                    "already drawn (%s); no alarm sent",
+                                    len(texts), exc.reason[:120])
+                        raise RuntimeError(str(exc)) from None
+                    log.warning("no pool left: %s was the last one and it failed (%s)",
+                                exc.pool, exc.reason[:160])
                     _status("❌ كل المزوّدين وقفوا، مش هقدر أكمّل بالعربي. "
                             "جرّب تاني بعد شوية أو ابعتلي مفتاح تاني.")
                     raise RuntimeError(str(exc)) from None
