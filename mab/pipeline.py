@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -934,6 +934,41 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
 ERASE_KEEP = 0.05
 
 
+_DEBUG_BOXES: list = []
+
+
+def _debug_boxes() -> list:
+    """Boxes named in DEBUG_BOXES, as "x0,y0,x1,y1" groups, for the log dump."""
+    if _DEBUG_BOXES:
+        return _DEBUG_BOXES
+    raw = (os.environ.get("DEBUG_BOXES") or "").strip()
+    for part in raw.split(";"):
+        try:
+            vals = [int(v) for v in part.replace(" ", "").split(",") if v]
+        except ValueError:
+            continue
+        if len(vals) == 4:
+            _DEBUG_BOXES.append(tuple(vals))
+    return _DEBUG_BOXES
+
+
+def _ascii_map(arr, box, cols: int = 46) -> str:
+    """A box as a grid of characters, so the log can show a mask and its glyphs."""
+    x0, y0, x1, y1 = [int(v) for v in box]
+    sub = arr[max(0, y0):max(1, y1), max(0, x0):max(1, x1)]
+    if not sub.size:
+        return ""
+    step = max(1, sub.shape[1] // cols)
+    rows = []
+    for r in range(0, sub.shape[0], step):
+        line = ""
+        for c in range(0, sub.shape[1], step):
+            cell = sub[r:r + step, c:c + step]
+            line += "#" if float((cell < 150).mean()) >= 0.30 else "."
+        rows.append(line)
+    return "\n".join(rows)
+
+
 def _survived_ink(img, orig, box) -> tuple[int, int]:
     """Ink inside a line's own box: (dark now, dark in the source)."""
     a = np.asarray(img.convert("L")).astype(np.int16)
@@ -1571,6 +1606,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             _ratio = (_left / float(_was)) if _was >= 60 else 0.0
             log.info("p%d: erase left %d of %d px of ink in the box at %s (%.0f%%)",
                      number, _left, _was, blk.box, 100 * _ratio)
+            for _db in _debug_boxes():
+                if (abs(_db[0] - blk.x0) <= 6 and abs(_db[1] - blk.y0) <= 6
+                        and abs(_db[2] - blk.x1) <= 6 and abs(_db[3] - blk.y1) <= 6):
+                    log.warning("p%d: DEBUG box %s, source ink:\n%s", number, blk.box,
+                                _ascii_map(_gray(orig), blk.box))
+                    log.warning("p%d: DEBUG box %s, ink now:\n%s", number, blk.box,
+                                _ascii_map(np.asarray(img.convert("L")).astype(np.int16), blk.box))
             if _ratio >= ERASE_KEEP:
                 # one dirty line is enough: the whole balloon keeps its English.
                 # Deciding per line left p2's bubble with three lines taken back
