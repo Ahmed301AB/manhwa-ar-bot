@@ -969,6 +969,44 @@ def _ascii_map(arr, box, cols: int = 46) -> str:
     return "\n".join(rows)
 
 
+def _counted_mask(img, orig, box):
+    """The pixels the erase gate counts, as a 0/255 array over the whole page."""
+    from scipy import ndimage
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    o = _gray(orig)
+    out = np.zeros(a.shape, np.int16)
+    if o is None:
+        return out
+    x0, y0, x1, y1 = [int(v) for v in box]
+    cur = a[y0:y1, x0:x1]
+    src = o[y0:y1, x0:x1]
+    on_paper = ndimage.binary_dilation(src > 175, iterations=2)
+    left = (cur < 150) & (src < 150) & on_paper
+    if not left.any():
+        return out
+    lab, n = ndimage.label(left)
+    sizes = np.bincount(lab.ravel())
+    objs = ndimage.find_objects(lab)
+    keep = np.zeros_like(left)
+    for rid in range(1, n + 1):
+        if sizes[rid] < 25:
+            continue
+        sl = objs[rid - 1]
+        if sl is None:
+            continue
+        hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if hh > 80 or ww > 260:
+            continue
+        pad = max(6, hh // 2)
+        py0, py1 = max(0, sl[0].start - pad), min(src.shape[0], sl[0].stop + pad)
+        px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
+        if float((src[py0:py1, px0:px1] > 175).mean()) < 0.55:
+            continue
+        keep[sl] |= lab[sl] == rid
+    out[y0:y1, x0:x1] = np.where(keep, 255, 0)
+    return out
+
+
 def _survived_ink(img, orig, box) -> tuple[int, int]:
     """Ink inside a line's own box: (dark now, dark in the source)."""
     a = np.asarray(img.convert("L")).astype(np.int16)
@@ -1610,12 +1648,12 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # started with and the ink left, so the mask and the glyphs it was
             # supposed to remove can be read side by side in the log
             _dbg = getattr(rep, "dbg_dumps", 0)
-            if _ratio >= 0.26 and _dbg < 3:
+            if (_ratio >= 0.85 or (_ratio >= 0.26 and _dbg < 2)) and _dbg < 6:
                 rep.dbg_dumps = _dbg + 1
                 log.warning("p%d: DEBUG box %s (%.0f%%), source ink:\n%s", number, blk.box,
                             100 * _ratio, _ascii_map(_gray(orig), blk.box))
-                log.warning("p%d: DEBUG box %s, ink now:\n%s", number, blk.box,
-                            _ascii_map(np.asarray(img.convert("L")).astype(np.int16), blk.box))
+                log.warning("p%d: DEBUG box %s, the ink the gate counts:\n%s", number, blk.box,
+                            _ascii_map(_counted_mask(img, orig, blk.box), blk.box))
             if _ratio >= ERASE_KEEP:
                 # one dirty line is enough: the whole balloon keeps its English.
                 # Deciding per line left p2's bubble with three lines taken back
