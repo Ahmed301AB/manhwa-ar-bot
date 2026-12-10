@@ -54,20 +54,47 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
     # A verification that can turn a good page into a broken one is worse than
     # no verification, so the source-ink check stays until the rendered-page
     # read can prove it never clears a line it cannot replace.
+    # Read the page as it is now. A bubble that got Arabic drawn on top of its
+    # English looks lettered to the ink detector on the source, so the only way
+    # to find it is to OCR what was actually rendered. The guard: the replacement
+    # Arabic is fetched first, and a bubble whose replacement comes back empty is
+    # never touched. Nothing is wiped before the Arabic that replaces it is held.
     try:
-        missing = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
+        seen = ocr.find_blocks(img, cfg)
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
-        log.warning("p%d: the verification pass failed: %s", number, exc)
-        missing = []
-    if missing:
-        missing = _drop_nested(_merge_overlaps(missing, img_orig))
-    log.info("fast page %d: verification pass found %d line(s) still in latin",
-             number, len(missing))
-    if missing and retry.take():
-        rep.blocks += len(missing)
-        img = _letter_blocks(img, missing, cfg, translator, rep, number, painted, stats,
+        log.warning("p%d: the rendered-page read failed: %s", number, exc)
+        seen = []
+    ready = []
+    for b in seen or ():
+        words = re.findall(r"[A-Za-z]{3,}", b.text or "")
+        if len(words) < 2:
+            continue
+        if bubbles and not _inside_bubble(img_orig, b.box, bubbles):
+            continue
+        try:
+            got = translator.translate([b.text or ""]) or [""]
+        except Exception as exc:  # noqa: BLE001 - no replacement, no wipe
+            log.warning("p%d: could not get a replacement for %r: %s",
+                        number, (b.text or "")[:40], exc)
+            got = [""]
+        ar = (got[0] or "").strip() if got else ""
+        if not ar or not re.search(r"[\u0600-\u06FF]", ar):
+            log.info("p%d: no replacement for %r, left exactly as it is",
+                     number, (b.text or "")[:40])
+            continue
+        _PREDRAWN[(number, tuple(b.box))] = ar
+        ready.append(b)
+    if ready:
+        ready = _drop_nested(_merge_overlaps(ready, img_orig))
+    log.info("fast page %d: rendered-page check found %d bubble(s) in latin, "
+             "%d with a replacement in hand", number, len(seen or ()), len(ready))
+    if ready and retry.take():
+        rep.blocks += len(ready)
+        # a fresh painted list: these boxes are already lettered by definition,
+        # and the cover has to be allowed to repaint them
+        img = _letter_blocks(img, ready, cfg, translator, rep, number, [], stats,
                              paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
-        blocks = blocks + missing
+        blocks = blocks + ready
     log.info("fast page %d: one verify, one retry, %d line(s) left in the report",
              number, rep.skipped_no_arabic)
     return img, blocks
@@ -1088,6 +1115,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         texts.append(_fix_read_digits(fixed or b.text))
     _t1 = time.time()
     arabic = translator.translate(texts)
+    for _i, _b in enumerate(blocks):
+        _held = _PREDRAWN.pop((number, tuple(_b.box)), None)
+        if _held:
+            arabic[_i] = _held
+            log.info("p%d: drawing arabic already in hand for %r", number, (_b.text or "")[:40])
     # two lines coming back as the same Arabic means one of them answered with
     # the other's meaning: retranslate those on their own, with no context
     seen: dict[str, int] = {}
@@ -1976,6 +2008,12 @@ def _overlaps_bubble(box, regions, frac: float = 0.25) -> bool:
         if ix * iy >= frac * bw * bh:
             return True
     return False
+
+
+# Arabic already translated and held for a specific block, keyed by (page, box).
+# The guarded verification puts the replacement here BEFORE anything is wiped, so
+# a bubble is only ever cleared when the Arabic that replaces it is in hand.
+_PREDRAWN: dict = {}
 
 
 def _bubble_region_for(box, regions):
