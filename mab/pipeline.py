@@ -1498,7 +1498,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         box = _clip_to_bubble(box, bubbles)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, bubbles), number=number,
-                              ceiling=blk.box, orig_arr=_gray(orig)):
+                              ceiling=blk.box):
             rep.translated += 1
             drawn.append(box)
             _DRAWN[(number, tuple(blk.box))] = True
@@ -1515,46 +1515,6 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             left[:] = [t for t in left if _skip_key(t) not in skipped]
     return img
 
-
-
-_GREY_CACHE = []
-
-
-def _gray(orig):
-    """The untouched page as a grey array, computed once per image.
-
-    The renderer holds the Arabic to a floor measured from the English letter
-    height, and by the time it draws, that English is already off the page: the
-    untouched copy is the only place it still exists.
-    """
-    if orig is None:
-        return None
-    for held, arr in _GREY_CACHE:
-        if held is orig:
-            return arr
-    arr = np.asarray(orig.convert("L")).astype(np.int16)
-    _GREY_CACHE[:] = [(orig, arr)]
-    return arr
-
-
-def _restore_english(img, orig, box):
-    """Put the original pixels back where no Arabic could be drawn.
-
-    The erase and the masked fills have already taken the English off the page;
-    when the renderer then refuses to draw, the bubble is left as a blank hole.
-    Copying the untouched page back over that box restores the English line and
-    the paper under it, which is what "left as drawn" has to mean.
-    """
-    if orig is None:
-        return False
-    W, H = img.size
-    x0, y0, x1, y1 = [int(v) for v in box]
-    x0, y0 = max(0, x0), max(0, y0)
-    x1, y1 = min(W, x1), min(H, y1)
-    if x1 - x0 < 2 or y1 - y0 < 2:
-        return False
-    img.paste(orig.crop((x0, y0, x1, y1)), (x0, y0))
-    return True
 
 
 def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
@@ -1643,7 +1603,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # the strokes are anti-aliased and JPEG-ed, so a grey ring of 140 to paper
     # sits just outside them: too light to count as ink, too dark to count as
     # the halo, and it survived the erase as a faint ghost of the English under
-    # the Arabic ("هل جاءت لرؤية طبيب؟" on chapter 24 page 2). Two pixels out
+    # the Arabic ("هل جئت لرؤية طبيب؟" on chapter 24 page 2). Two pixels out
     # from a stroke and no further, so the bubble's own ring and the drawing keep
     # their distance: `keep` is already held 4 px inside the bubble.
     ring = ndimage.binary_dilation(keep, iterations=2) & (crop < colour[0] - 6)
@@ -2711,13 +2671,10 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
             painted.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
         box = (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)
         log.info("draw p%d %r -> %r", number, en[:60], ar[:90])
-        if render.draw_arabic(img, box, ar, cfg.font_path, colour, number=number,
-                              orig_arr=a):
+        if render.draw_arabic(img, box, ar, cfg.font_path, colour, number=number):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
-            if _restore_english(img, orig, (x0 + mx0, y0 + my0, x0 + mx1, y0 + my1)):
-                log.warning("manual ink p%d: no arabic, english put back: %r", number, en[:40])
     return img
 
 
@@ -2998,18 +2955,13 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
             if painted is not None:
                 painted.append((mx0, my0, mx1, my1))
         log.info("draw p%d %r -> %r (found in the bubble) box=%s", number, en[:60], ar[:90], box)
-        draw_box = box
         box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, regions), number=number,
-                              ceiling=found_box, orig_arr=a):
+                              ceiling=found_box):
             rep.translated += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
-            # this line's English is already off the page: a refusal to draw
-            # would leave a blank bubble, so the English goes back
-            if _restore_english(img, orig, draw_box):
-                log.warning("p%d: no arabic, english put back: %r", number, en[:40])
     return img
 
 
