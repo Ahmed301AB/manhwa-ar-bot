@@ -291,7 +291,12 @@ class Translator:
         # the pool that answered most recently: a rescue starts there instead of
         # at the top of the chain, so it does not pay the early pools' timeouts
         self._last_ok = 0
+        # a pool leaves the chapter only on its own quota answer; a stumble (a
+        # timeout, a malformed reply) benches it at the back of the queue
         self._spent = set()
+        self._dropped = set()
+        self._strikes: dict[str, int] = {}
+        self._benched_until: dict[str, float] = {}
         self._pool_lock = threading.Lock()
         self._spec = self._pools[0]
         # model calls are paced and a refused model cools down instead of dying:
@@ -315,33 +320,89 @@ class Translator:
         """The provider behind the pool answering right now."""
         return self._pools[self._pool]
 
+    def _out(self, name: str) -> bool:
+        """A pool this run has finished with: its day is gone, or it was dropped."""
+        return name in self._spent or name in self._dropped
+
     def _another_pool(self) -> bool:
-        """True while a pool other than this one still has its day.
+        """True while a pool other than this one can still be asked.
 
         A single pool is not another pool: with one name the chain keeps exactly
         the behaviour it had before chains existed, so a spent account alone
         still fails the way the pipeline has always failed it.
         """
         here = self.pool
-        return any(name not in self._spent for name in self._chain if name != here)
+        return any(not self._out(name) for name in self._chain if name != here)
 
-    def _retire(self, pool: str):
-        """Retire a spent pool for this run and name the pool that follows.
-
-        Retiring the pool named by the refusal, rather than whichever pool is
-        current, matters: pages are lettered in parallel, so two threads can be
-        refused by the same pool a moment apart, and the second one must not
-        retire the pool the first one just moved to.
-        """
+    def _spend(self, pool: str):
+        """Retire a pool for the chapter on its own quota answer: no way back."""
         with self._pool_lock:
             self._spent.add(pool)
-            if self._chain[self._pool] not in self._spent:
-                return self._chain[self._pool]
-            for i, name in enumerate(self._chain):
-                if name not in self._spent:
-                    self._pool = i
-                    return name
-            return None
+        return self._advance()
+
+    def _bench(self, pool: str, reason: str = ""):
+        """A stumble, not a death: the pool goes to the back of the queue.
+
+        A timeout or a malformed reply used to retire the pool for the chapter,
+        and chapter 37 showed what that costs: cloudflare had answered six
+        batches when three read timeouts in a row took it out, and cloudflare2
+        went after one reply that would not parse, so the two pools that were
+        still answering were both gone five minutes in and the rest of the
+        chapter waited on groq's per-minute limit. A stumble now costs a wait
+        and a turn at the back; a pool is dropped only after three of its turns
+        end with no success at all.
+        """
+        with self._pool_lock:
+            strikes = self._strikes.get(pool, 0) + 1
+            self._strikes[pool] = strikes
+            self._benched_until[pool] = time.time() + min(90.0, 20.0 * strikes)
+            dropped = strikes >= 3
+            if dropped:
+                self._dropped.add(pool)
+        if dropped:
+            log.warning("%s is dropped for the chapter: %d turns and no success (%s)",
+                        pool, strikes, reason[:120])
+        return self._advance()
+
+    def _landed(self, pool: str) -> None:
+        """A pool answered: it keeps the next batch and its strikes are forgiven."""
+        with self._pool_lock:
+            if pool not in self._chain:
+                return
+            self._strikes[pool] = 0
+            self._benched_until.pop(pool, None)
+            self._pool = self._chain.index(pool)
+
+    def _advance(self):
+        """Name the pool that takes the next batch, or None when none is left.
+
+        The pool answering now keeps the work until it stumbles, which is what
+        makes the chain cheap: every cold start is a wasted round trip. After a
+        stumble the next pool that is not waiting comes round, and when they are
+        all waiting the shortest wait is paid here, once, instead of failing the
+        batch.
+        """
+        while True:
+            with self._pool_lock:
+                now = time.time()
+                soonest = None
+                for k in range(1, len(self._chain) + 1):
+                    i = (self._pool + k) % len(self._chain)
+                    name = self._chain[i]
+                    if self._out(name):
+                        continue
+                    ready = self._benched_until.get(name, 0.0)
+                    if ready <= now:
+                        self._pool = i
+                        return name
+                    if soonest is None or ready < soonest[0]:
+                        soonest = (ready, i)
+                if soonest is None:
+                    return None
+                wait = max(0.5, min(soonest[0] - now, 90.0))
+                self._pool = soonest[1]
+            log.info("every pool is waiting out a stumble, sleeping %.0fs", wait)
+            time.sleep(wait)
 
     # ------------------------------------------------------------------ cache
     def _key(self, text: str) -> str:
@@ -933,31 +994,39 @@ class Translator:
         raise PoolFailed(prov.name, last)
 
     def _translate_chunk(self, texts: list[str]) -> list[str]:
-        """Ask the first pool that still has its day.
+        """Ask the pool that is answering, and step back when it stumbles.
 
-        A pool that answers "you have used up your daily free allocation" is
-        retired for the rest of the run, and the same lines go to the next pool
-        in the chain. That is the whole point of having two.
+        A pool leaves the chapter only on its own quota answer ("you have used up
+        your daily free allocation"); a timeout or a malformed reply benches it
+        at the back of the queue and it comes round again. The pool that just
+        answered keeps the next batch, so the chain does not pay a cold start per
+        batch and does not spray four accounts at once.
         """
         while True:
+            here = self.pool
+            if self._out(here) or self._benched_until.get(here, 0.0) > time.time():
+                if self._advance() is None:
+                    raise RuntimeError(f"no pool left for a batch of {len(texts)} line(s)")
+                here = self.pool
             spec = self.pool_spec
             # a pool that is named but has no credentials yet (a chain switched
             # on before the second account exists) is skipped here, once, rather
             # than failing a request per batch
             problem = spec.problem() if spec is not None else ""
-            if problem and self._another_pool():
-                here = self.pool
-                nxt = self._retire(here)
-                if nxt is not None:
-                    log.warning("%s cannot be used (%s); the next %d line(s) go to %s",
-                                here, problem, len(texts), nxt)
-                    continue
+            if problem:
+                nxt = self._spend(here)
+                if nxt is None:
+                    raise RuntimeError(f"{here} cannot be used ({problem})") from None
+                log.warning("%s cannot be used (%s); the next %d line(s) go to %s",
+                            here, problem, len(texts), nxt)
+                continue
             try:
                 out = self._dispatch(texts, spec)
+                self._landed(self.pool)
                 self._last_ok = self._pool
                 return out
             except PoolSpent as exc:
-                nxt = self._retire(exc.pool)
+                nxt = self._spend(exc.pool)
                 if nxt is None:
                     raise RuntimeError(str(exc)) from None
                 log.warning(
@@ -966,18 +1035,17 @@ class Translator:
                 )
                 _status(f"⚠️ {exc.pool} خلص رصيده، بحوّل على {nxt}")
             except PoolFailed as exc:
-                # a pool that times out or answers nonsense is retired for the
-                # chapter like a spent one: the same lines go to the next pool
-                # instead of falling through to the machine pass
-                nxt = self._retire(exc.pool)
+                # a timeout or a malformed reply is one bad turn, not a spent
+                # account: the pool goes to the back of the queue with a wait
+                # and the same lines go to whichever pool comes round next
+                nxt = self._bench(exc.pool, exc.reason)
                 if nxt is None:
                     self._mark_down(120)
                     _status("❌ كل المزوّدين وقفوا، مش هقدر أكمّل بالعربي. "
                             "جرّب تاني بعد شوية أو ابعتلي مفتاح تاني.")
                     raise RuntimeError(str(exc)) from None
-                log.warning("%s could not answer (%s); the next %d line(s) go to %s",
+                log.warning("%s stumbled (%s); back of the queue, the next %d line(s) go to %s",
                             exc.pool, exc.reason[:160], len(texts), nxt)
-                _status(f"⚠️ {exc.pool} وقف، بحوّل على {nxt}")
 
     def _dispatch(self, texts: list[str], spec) -> list[str]:
         name = self.pool
@@ -1069,7 +1137,7 @@ class Translator:
         try:
             for i in order:
                 name = self._chain[i]
-                if name in self._spent:
+                if self._out(name) or self._benched_until.get(name, 0.0) > time.time():
                     continue
                 with self._pool_lock:
                     self._pool = i
