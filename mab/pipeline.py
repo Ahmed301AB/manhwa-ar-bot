@@ -1413,6 +1413,31 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if covered is not None:
                 _erased = True
                 log.info("p%d: erased the letters, no rectangle painted", number)
+        if (covered is None and orig is not None and cfg.provider != "none"
+                and not in_bubble):
+            # No bubble holds this line: a bubble whose white runs into the page
+            # has no closed light region, so nothing is detected and the English
+            # stays with its stray numbers and fragments (chapter 24 page 8).
+            # The erase paints nothing but letter-sized marks inside the box, so
+            # it can run here too - but only with the art check attached, because
+            # this is the same class of risk that once painted a face. Every pixel
+            # outside the box it worked in must be identical to the untouched
+            # page; if one is not, the erase is thrown away and the English stays.
+            _g = np.asarray(orig.convert("L"))[max(0, blk.y0):blk.y1, max(0, blk.x0):blk.x1]
+            if _g.size and float((_g > 200).mean()) >= 0.55:
+                _own = _erase_letters(img, orig, blk.box, regions=[blk.box], avoid=painted)
+                if _own is not None:
+                    _allow = (max(0, blk.x0 - 8), max(0, blk.y0 - 8),
+                              min(img.width, blk.x1 + 8), min(img.height, blk.y1 + 8))
+                    if _outside_unchanged(_own[0], orig, _allow):
+                        img = _own[0]
+                        covered = _own
+                        _erased = True
+                        log.info("p%d: no bubble, erased the letters inside the box: %r",
+                                 number, (blk.text or "")[:40])
+                    else:
+                        log.warning("p%d: no-bubble erase changed pixels outside its box, "
+                                    "left as drawn: %r", number, (blk.text or "")[:40])
         if covered is None and orig is not None:
             # The whole bubble first: its interior painted solid in its own paper
             # colour, so the name above the line the OCR read, the tail under it
@@ -1555,6 +1580,29 @@ def _restore_english(img, orig, box):
         return False
     img.paste(orig.crop((x0, y0, x1, y1)), (x0, y0))
     return True
+
+
+def _outside_unchanged(img, orig, allow, tol: int = 0) -> bool:
+    """True when every pixel outside `allow` is identical to the untouched page.
+
+    The no-bubble erase is the one that works without a detected bubble to bound
+    it, so its safety is not argued but measured: if it changed a single pixel
+    outside the box it worked in, it did not stay inside its box and the English
+    stays instead.
+    """
+    g0 = _gray(orig)
+    if g0 is None:
+        return False
+    g1 = np.asarray(img.convert("L")).astype(np.int16)
+    if g1.shape != g0.shape:
+        return False
+    d = np.abs(g1 - g0) > tol
+    x0, y0, x1, y1 = (int(v) for v in allow)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(d.shape[1], x1), min(d.shape[0], y1)
+    if x1 > x0 and y1 > y0:
+        d[y0:y1, x0:x1] = False
+    return not bool(d.any())
 
 
 def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
