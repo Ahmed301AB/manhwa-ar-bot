@@ -1403,6 +1403,20 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                          number, (blk.text or "")[:40])
         if covered is None:
             covered = bubble.cover(img, blk, strict=True)
+        if covered is None and _inner is not None and orig is not None and cfg.provider != "none":
+            # The bubble detector holds this line in a bubble, but both covers
+            # refused it: an outlined ellipse on a white page ("BUT URGENT NEWS
+            # HAVE JUST COME IN.", "I WILL MERCILESSLY PUNISH YOU...", "WAIT, WHY
+            # DID IT SUDDENLY GET DARK...") has no closed light region for the
+            # flood to find, so the line stayed in English although its Arabic
+            # was in hand. Light paper under the line plus a detected bubble round
+            # it is enough to paint the line's own box.
+            _g = np.asarray(orig.convert("L"))[max(0, blk.y0):blk.y1, max(0, blk.x0):blk.x1]
+            if _g.size and float((_g > 200).mean()) >= 0.55:
+                covered = bubble.cover(img, blk, strict=False)
+                if covered is not None:
+                    log.info("p%d: cover forced inside a detected bubble: %r",
+                             number, (blk.text or "")[:40])
         if covered is None:
             # not inside a bubble: SFX, a sign, lettering over art. Leave it be.
             rep.skipped_no_bubble += 1
