@@ -94,6 +94,10 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
         log.warning("p%d: the unread-ink read failed: %s", number, exc)
         missed = []
+    try:
+        missed = list(missed or ()) + _bubble_blocks(img_orig, cfg, bubbles, number)
+    except Exception as exc:  # noqa: BLE001 - never stop a page for this
+        log.warning("p%d: the bubble read failed: %s", number, exc)
     missed_ids = {id(b) for b in (missed or ())}
     seen = list(seen or ()) + list(missed or ())
     if missed:
@@ -2002,6 +2006,50 @@ def _missed_blocks(img, cfg, blocks, painted) -> list:
                 conf=b.conf, words=b.words,
             ))
     return found
+
+
+def _bubble_blocks(img, cfg, bubbles, number) -> list:
+    """Read every detected bubble that has no Arabic drawn in it, whole, at 2x.
+
+    A big bold line ("WHERE IS HE?!!", "OI!!! WHAT AM I SUPPOSED TO DO WITH THIS
+    DOCUMENT?!") is read as noise by the page pass and leaves no clean ink
+    cluster for the fine-grid read, so no candidate was ever made for it. The
+    bubble's own region is the right crop: read once at twice the size, its
+    words become a candidate that goes through every guard in _recover_fast
+    (a replacement in hand before anything is wiped).
+    """
+    out = []
+    budget = 14
+    for r in bubbles or ():
+        try:
+            bx0, by0, bx1, by1 = [int(v) for v in r[:4]]
+        except Exception:  # noqa: BLE001
+            continue
+        w, h = bx1 - bx0, by1 - by0
+        if w < 70 or h < 45 or w > 900 or h > 900:
+            continue
+        if _drawn_on(number, (bx0, by0, bx1, by1)):
+            continue
+        if budget <= 0:
+            break
+        budget -= 1
+        box = (max(0, bx0 + 4), max(0, by0 + 4), min(img.width, bx1 - 4), min(img.height, by1 - 4))
+        crop = img.crop(box)
+        a = np.asarray(crop.convert("L"))
+        if int((a < 120).sum()) < 150:
+            continue
+        crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+        words = ocr.ocr_words(crop, min_conf=30.0, psm=6)
+        if not words:
+            continue
+        for b in ocr.group_words(words):
+            out.append(ocr.Block(
+                lines=b.lines,
+                x0=box[0] + b.x0 // 2, y0=box[1] + b.y0 // 2,
+                x1=box[0] + b.x1 // 2, y1=box[1] + b.y1 // 2,
+                conf=b.conf, words=b.words,
+            ))
+    return out
 
 
 def _boxes_touch(a, b, margin=4) -> bool:
