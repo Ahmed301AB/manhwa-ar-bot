@@ -9,6 +9,9 @@ from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont, features
 
 log = logging.getLogger(__name__)
+# a line may be lettered down to this share of the English letter height, and
+# no smaller: below it the English stays, because a smear is worse than English
+FLOOR_RATIO = 0.55
 HAS_RAQM = features.check("raqm")
 try:  # optional: only needed on Pillow builds without libraqm
     import arabic_reshaper
@@ -607,10 +610,14 @@ def draw_arabic(
                         number, spill * 100, text[:40])
     font, lines, need_h = fitted
     # A translation that only fits at a few pixels replaces readable English
-    # with an unreadable smear. The English it replaces is the measure: below
-    # 70% of its letter height the line is left as drawn and named in the log.
+    # with an unreadable smear. The English it replaces is the measure, but only
+    # as a floor against a smear: at 70% a small bubble with a long line was
+    # refused and got its English back, which is worse than a smaller Arabic in
+    # the same bubble. At 55% the line is still lettered at the largest size the
+    # bubble's paper allows, and only a line that would come out under that is
+    # left as drawn.
     en_h = _ink_height(orig_arr, ceiling) if (orig_arr is not None and ceiling) else 0
-    floor = max(8, int(0.7 * en_h)) if en_h >= 12 else 0
+    floor = max(8, int(FLOOR_RATIO * en_h)) if en_h >= 12 else 0
     if floor and font.size < floor:
         log.warning("p%d: arabic would be %d px against %d px english, left as drawn: %r",
                     number, font.size, en_h, text[:40])

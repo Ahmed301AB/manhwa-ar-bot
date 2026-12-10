@@ -369,7 +369,14 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
             fill = np.zeros_like(light)
             fill[panel[1] : panel[3], panel[0] : panel[2]] = True
             vals = arr[panel[1] : panel[3], panel[0] : panel[2]].reshape(-1, 3)
-            colour = tuple(int(v) for v in np.median(vals, axis=0))
+            # the bubble's own paper, not the average of the box: the median of a
+            # box that holds dark English lettering lands between the paper and
+            # the ink, and painted that grey rectangle on the white panel beside
+            # the bubble (chapter 24 page 2, under "أين هي؟"). The bright majority
+            # of the box is the paper, which is the same rule the flood path uses.
+            bright = vals[vals.mean(axis=1) > 205]
+            base = bright if len(bright) > max(0.15 * len(vals), 12) else vals
+            colour = tuple(int(v) for v in np.median(base, axis=0))
 
     if sum(colour) / 3 > 150:  # a light bubble reads as a clean white bubble
         colour = tuple(min(255, int(c * 0.25 + 255 * 0.75)) for c in colour)
