@@ -989,9 +989,53 @@ class Translator:
         first = out[0] if isinstance(out, list) else out
         return first if isinstance(first, str) else ""
 
+    def rescue_line(self, text: str) -> str:
+        """Ask each pool in the chain once for this one line, then give up.
+
+        A batch that fails fails on the pool answering at that moment, and
+        re-asking that same pool with the same shape fails the same way. This
+        walks the chain once for the single bubble that is still in Latin: one
+        call per pool, no repeats, no loop. A line that no pool answers is left
+        exactly as it is and named in the report.
+        """
+        text = (text or "").strip()
+        if not text or self._is_down():
+            return ""
+        here = self._pool
+        try:
+            for i, name in enumerate(self._chain):
+                if name in self._spent:
+                    continue
+                with self._pool_lock:
+                    self._pool = i
+                try:
+                    got = self._translate_chunk([text])
+                except Exception as exc:  # noqa: BLE001 - next pool gets its turn
+                    log.warning("rescue on %s failed for %r: %s", name, text[:40], exc)
+                    continue
+                ar = (got[0] if got else "") or ""
+                if _ARABIC.search(ar):
+                    self.cache[self._key(text)] = ar
+                    self.fallback_used += 1
+                    log.info("rescue on %s answered %r", name, text[:40])
+                    return ar
+        finally:
+            with self._pool_lock:
+                self._pool = here
+        return ""
+
     def _recover_alone(self, chunk, result, texts=None) -> None:
         if _fast_page():
+            # One line at a time, one attempt each, and only for the lines the
+            # batch actually lost. The batch shape that just failed is not asked
+            # again: the same request to the same pool fails the same way, which
+            # is how chapter 24 page 3 kept its English. Whatever still has no
+            # Arabic after its own single attempt is left alone and recorded.
             for i, t in chunk:
+                got = self.rescue_line(t) if _LATIN_WORD.search(t or "") else ""
+                if got and _ARABIC.search(got):
+                    result[i] = got
+                    continue
                 result[i] = ""
                 if t not in self.untranslated:
                     self.untranslated.append(t)

@@ -79,6 +79,12 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
             got = [""]
         ar = (got[0] or "").strip() if got else ""
         if not ar or not re.search(r"[\u0600-\u06FF]", ar):
+            # the page's own pool just failed this bubble. Ask the other pools
+            # in the chain once for this line alone, one call each: the batch
+            # shape that failed is not repeated. Nothing comes back, nothing is
+            # wiped, and the bubble is named in the report.
+            ar = (translator.rescue_line(b.text or "") or "").strip()
+        if not ar or not re.search(r"[\u0600-\u06FF]", ar):
             log.info("p%d: no replacement for %r, left exactly as it is",
                      number, (b.text or "")[:40])
             continue
