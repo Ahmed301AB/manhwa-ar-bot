@@ -1674,7 +1674,12 @@ def _plausible_english(text: str) -> bool:
         # lettering: "aad Ak 2 ase" was read off a bubble and lettered as
         # "عاد 2 آسيا". Hand lettering is all caps or all lowercase; a line that
         # switches case mid-word carries no words.
-        if not (low & _COMMON_WORDS) and re.search(r"[a-z]", t) and re.search(r"[A-Z]", t):
+        # A long all-caps run is hand lettering read through a stray lowercase
+        # scrap: "WHEREIS H Alt 00" was a whole bubble ("WHERE IS HE?!!") and
+        # the case test threw it out, so it shipped in English.
+        _caps_run = re.search(r"[A-Z]{6,}", t) is not None
+        if (not (low & _COMMON_WORDS) and not _caps_run
+                and re.search(r"[a-z]", t) and re.search(r"[A-Z]", t)):
             return False
         return True
     # "AH, SHIT... SO HE'S ALIVE?" is six tokens, two of them word-length, and
