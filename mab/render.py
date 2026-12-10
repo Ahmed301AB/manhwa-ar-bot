@@ -351,14 +351,31 @@ def _ink_height(arr, box, dark: int = 140) -> int:
     if x1 - x0 < 4 or y1 - y0 < 4:
         return 0
     rows = (arr[y0:y1, x0:x1] < dark).sum(axis=1)
-    best = run = 0
+    # Split the ink into lines on a real gap. Two lines of English touch at
+    # their descenders, and reading the whole block as one band made a 200 px
+    # two-line box "197 px of English letter", so the floor demanded an Arabic
+    # line that no bubble could hold and the line was left in English.
+    bands, run, gap = [], 0, 0
     for v in rows:
         if v >= 2:
+            if gap and run:
+                bands.append(run)
+                run = 0
+            gap = 0
             run += 1
-            best = max(best, run)
-        else:
-            run = 0
-    return int(best)
+        elif run:
+            gap += 1
+            if gap >= 3:
+                bands.append(run)
+                run = 0
+                gap = 0
+    if run:
+        bands.append(run)
+    bands = [b for b in bands if b >= 3]
+    if not bands:
+        return 0
+    bands.sort()
+    return int(bands[len(bands) // 2])     # a typical line, not the tallest
 
 
 def _safe_rect(win, box, limit=None, paper: float = 0.9):
@@ -489,7 +506,7 @@ def draw_arabic(
             fill = (245, 245, 245)
     except Exception:  # noqa: BLE001 - the colour guess above still stands
         pass
-    fitted = fit(draw, text, font_path, box_w, box_h, min_size=6)
+    fitted = fit(draw, text, font_path, box_w, box_h, min_size=6, max_size=400)
     if fitted is None:
         # still too long: drop words from the end rather than spill over the art
         words = text.split()
@@ -539,7 +556,7 @@ def draw_arabic(
         if nx1 - nx0 >= 20 and ny1 - ny0 >= 12:
             x0, y0, x1, y1 = nx0, ny0, nx1, ny1
             box_w, box_h = x1 - x0, y1 - y0
-            fitted = fit(draw, text, font_path, box_w, box_h, min_size=5) or fitted
+            fitted = fit(draw, text, font_path, box_w, box_h, min_size=5, max_size=400) or fitted
             if win is not None:
                 ox, oy, m = win
                 mask = np.zeros_like(m)
@@ -562,7 +579,7 @@ def draw_arabic(
             x0, y0, x1, y1 = grown
             box = grown
             box_w, box_h = x1 - x0, y1 - y0
-            fitted = fit(draw, text, font_path, box_w, box_h, min_size=5) or fitted
+            fitted = fit(draw, text, font_path, box_w, box_h, min_size=5, max_size=400) or fitted
         ys, xs = np.nonzero(m)
         if xs.size:
             px0, py0 = ox + int(xs.min()), oy + int(ys.min())
@@ -577,7 +594,7 @@ def draw_arabic(
                 # drawn in another
                 x0, y0, x1, y1 = box
                 box_w, box_h = x1 - x0, y1 - y0
-                fitted = fit(draw, text, font_path, box_w, box_h, min_size=5) or fitted
+                fitted = fit(draw, text, font_path, box_w, box_h, min_size=5, max_size=400) or fitted
             else:
                 box = (x0, y0, x1, y1)
     spill = _spill(draw, fitted, box, win)
