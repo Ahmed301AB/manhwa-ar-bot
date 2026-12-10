@@ -934,33 +934,28 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
 LEFT_KEEP = 150
 
 
-def _english_left(img, orig, box, region) -> int:
-    """Letter-shaped ink on the balloon's own paper that is dark in both images.
+def _english_left(img, orig, region) -> int:
+    """Letter-shaped ink on a bubble's paper that is dark in both images.
 
     Our own Arabic is dark now and light in the source, so it is never counted.
-    Neither is the art behind the bubble: the region is the balloon's bounding
-    box, and its corners hold the drawing, which is dark in both images and
-    unchanged. Measuring inside the paper the balloon's outline closes off
-    leaves only what was drawn on the bubble itself.
+    Three filters keep the drawing out of it: the region is taken inside the
+    bubble's ring, a letter is small (the art behind a bubble is a large shape
+    or a fold), and a letter sits on light paper, judged on the ground around
+    it rather than on its own box, because a bold glyph fills most of its box.
     """
     from scipy import ndimage
-    from . import render
     a = np.asarray(img.convert("L")).astype(np.int16)
     o = _gray(orig)
     if o is None:
         return 0
-    enc = render._enclosed_paper(o, box, region)
-    if enc is None:
-        return -1                       # no closed outline: nothing to judge on
-    ox, oy, m = enc
-    h, w = m.shape
-    x1, y1 = min(a.shape[1], ox + w), min(a.shape[0], oy + h)
-    if x1 - ox < 40 or y1 - oy < 30:
+    H, W = a.shape
+    x0, y0 = max(0, int(region[0]) + 6), max(0, int(region[1]) + 6)
+    x1, y1 = min(W, int(region[2]) - 6), min(H, int(region[3]) - 6)
+    if x1 - x0 < 40 or y1 - y0 < 30:
         return 0
-    cur = a[oy:y1, ox:x1]
-    src = o[oy:y1, ox:x1]
-    keep = m[:y1 - oy, :x1 - ox]
-    left = (cur < 150) & (src < 150) & keep
+    cur = a[y0:y1, x0:x1]
+    src = o[y0:y1, x0:x1]
+    left = (cur < 150) & (src < 150)
     if int(left.sum()) < 40:
         return 0
     lab, n = ndimage.label(left)
@@ -976,8 +971,12 @@ def _english_left(img, orig, box, region) -> int:
         if sl is None:
             continue
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
-        # a letter is small; a fold or a guard rail is not
         if hh > 80 or ww > 260:
+            continue
+        pad = max(6, hh // 2)
+        py0, py1 = max(0, sl[0].start - pad), min(src.shape[0], sl[0].stop + pad)
+        px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
+        if float((src[py0:py1, px0:px1] > 175).mean()) < 0.55:
             continue
         total += int(sizes[rid])
     return total
@@ -989,10 +988,7 @@ def _english_guard(img, orig, drawn, bubbles, number, rep):
         return img
     for box in list(drawn):
         region = _region_of(box, bubbles) or box
-        n = _english_left(img, orig, box, region)
-        if n < 0:
-            log.info("p%d: no closed balloon at %s, english not judged", number, region)
-            continue
+        n = _english_left(img, orig, region)
         log.info("p%d: leftover english %d px in the bubble at %s", number, n, region)
         if n < LEFT_KEEP:
             continue
