@@ -427,6 +427,45 @@ def _safe_rect(win, box, limit=None, paper: float = 0.9):
     return (nx0, ny0, nx1, ny1)
 
 
+def _paper_rect(win, box, paper: float = 0.98):
+    """The largest rectangle inside the paper that still holds the box's centre.
+
+    Used when the lettering spills although the box was fitted to the paper: the
+    box was centred on the bubble's edge, and shrinking it only made a smaller
+    block on the same edge. This builds the box from the paper instead of from
+    the OCR box, so the Arabic cannot sit on the bubble's ring.
+    """
+    if win is None:
+        return box
+    ox, oy, m = win
+    h, w = m.shape
+    x0, y0, x1, y1 = (int(v) for v in box)
+    cy = min(max(((y0 + y1) // 2) - oy, 0), h - 1)
+    cx = min(max(((x0 + x1) // 2) - ox, 0), w - 1)
+    row = m[cy]
+    if not row[cx]:
+        near = np.nonzero(row)[0]
+        if not near.size:
+            return box
+        cx = int(near[np.argmin(np.abs(near - cx))])
+    lo = hi = cx
+    while lo > 0 and row[lo - 1]:
+        lo -= 1
+    while hi < w - 1 and row[hi + 1]:
+        hi += 1
+    if hi - lo < 8:
+        return box
+    top = bot = cy
+    while top > 0 and m[top - 1, lo:hi].mean() >= paper:
+        top -= 1
+    while bot < h - 1 and m[bot + 1, lo:hi].mean() >= paper:
+        bot += 1
+    rect = (ox + lo, oy + top, ox + hi + 1, oy + bot + 1)
+    if rect[2] - rect[0] < 20 or rect[3] - rect[1] < 12:
+        return box
+    return rect
+
+
 def _layout_box(draw, layout, box):
     """The pixel box every line of `layout` covers, in page coordinates."""
     font, lines, need_h = layout
@@ -567,7 +606,11 @@ def draw_arabic(
         if region:
             lim = (int(region[0]) + 4, int(region[1]) + 4,
                    int(region[2]) - 4, int(region[3]) - 4)
-        grown = _safe_rect(win, (x0, y0, x1, y1), lim)
+        # Growth needs a detected bubble to grow inside. Without one the paper
+        # mask can be the white page around the lettering, and a box grown into
+        # it put the Arabic on the bubble's own outline and past it onto the
+        # panel (chapter 24 page 10, "سآخذها إن كانت عقارات، ولكن...").
+        grown = _safe_rect(win, (x0, y0, x1, y1), lim) if region else (x0, y0, x1, y1)
         if grown != (x0, y0, x1, y1):
             log.info("p%d: box grown to the bubble paper %s -> %s for %r",
                      number, (x0, y0, x1, y1), grown, text[:30])
@@ -593,6 +636,23 @@ def draw_arabic(
             else:
                 box = (x0, y0, x1, y1)
     spill = _spill(draw, fitted, box, win)
+    if spill > 0.005:
+        # Shrinking around a box that sits on the bubble's edge only makes a
+        # smaller block on the same edge. Rebuild the box from the paper first,
+        # so the letters are clipped to the bubble's inside, which is what the
+        # erase is held to as well.
+        rect = _paper_rect(win, (x0, y0, x1, y1))
+        if rect != (x0, y0, x1, y1):
+            again = fit(draw, text, font_path, rect[2] - rect[0], rect[3] - rect[1],
+                        min_size=5, max_size=400)
+            if again is not None:
+                x0, y0, x1, y1 = rect
+                box = rect
+                box_w, box_h = x1 - x0, y1 - y0
+                fitted = again
+                spill = _spill(draw, fitted, box, win)
+                log.info("p%d: box rebuilt inside the bubble paper %s, spill now %.0f%%",
+                         number, rect, spill * 100)
     if spill > 0.005:
         log.warning("p%d: arabic sat %.0f%% outside the bubble paper, shrinking: %r",
                     number, spill * 100, text[:40])

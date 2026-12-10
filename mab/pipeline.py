@@ -1681,7 +1681,13 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # them: alpha a twentieth and up, no wider, so nothing of the paper beyond
     # the letter's own halo is touched
     core = keep
-    edge = (strength >= 0.05) & ndimage.binary_dilation(core, iterations=2) & ~core
+    # alpha alone misses a rim whose strength is small because the crop holds
+    # something much darker than the letters (the darkest two percent sets the
+    # scale), which left the top of "MISTER MARU IS COMING." above its Arabic on
+    # chapter 24 page 9. Two pixels out from a letter, anything twelve grey
+    # levels off the local paper is that letter's own rim.
+    edge = (((strength >= 0.05) | (np.abs(crop - local) >= 12))
+            & ndimage.binary_dilation(core, iterations=2) & ~core)
     erase = core | edge
     # the fill is the local paper, per pixel, so a gradient or a shaded panel is
     # filled with its own paper and not with a flat colour picked once
