@@ -931,7 +931,7 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
 # Judged here, the Arabic cannot pollute the count because it does not exist
 # yet, and only boxes the page already gave us are looked at, so the balloon's
 # outline and the art behind it never enter the measurement.
-ERASE_KEEP = 0.20
+ERASE_KEEP = 0.05
 
 
 def _survived_ink(img, orig, box) -> tuple[int, int]:
@@ -1262,6 +1262,9 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     order = sorted(range(len(blocks)),
                    key=lambda i: -((blocks[i].x1 - blocks[i].x0) * (blocks[i].y1 - blocks[i].y0)))
     jobs = []
+    # balloons the erase could not clear, by bubble region: one dirty line is
+    # enough for the whole balloon to keep its English
+    dirty: dict = {}
     for i in order:
         blk, ar = blocks[i], arabic[i]
         if not force and orig is not None:
@@ -1569,16 +1572,17 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             log.info("p%d: erase left %d of %d px of ink in the box at %s (%.0f%%)",
                      number, _left, _was, blk.box, 100 * _ratio)
             if _ratio >= ERASE_KEEP:
-                # the bubble was not cleared: keep its English, draw nothing
-                img.paste(orig.crop(paint), paint[:2])
-                if paint_boxes:
-                    paint_boxes.pop()
-                rep.english_kept = getattr(rep, "english_kept", 0) + 1
-                rep.notes.append("ص%d: بالونة سيبنا فيها الإنجليزي، المسح ما شالش النص" % number)
-                log.warning("p%d: %.0f%% of the english is still in the box at %s, "
-                            "no arabic drawn there and the english kept",
-                            number, 100 * _ratio, blk.box)
-                continue
+                # one dirty line is enough: the whole balloon keeps its English.
+                # Deciding per line left p2's bubble with three lines taken back
+                # and the fourth lettered, which is the same overlap one line
+                # further down. The balloon is the unit, the same one that
+                # refuses a block spanning two of them.
+                _key = _region_of(box, bubbles) or ("line", tuple(blk.box))
+                if _key not in dirty:
+                    dirty[_key] = (_ratio, blk.box)
+                    log.warning("p%d: %.0f%% of the english is still in the box at %s, "
+                                "the balloon at %s keeps its english",
+                                number, 100 * _ratio, blk.box, _key)
         # the report has to say, page by page, whether anything was painted from a
         # line that is not clearly dialogue: one word-length token or none
         if len(re.findall(r"[A-Za-z]{3,}", blk.text or "")) < 2:
@@ -1602,6 +1606,17 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # paint can never land on a translation already written
     drawn = []
     for blk, ar, box, colour, paint in jobs:
+        _key = _region_of(box, bubbles) or ("line", tuple(blk.box))
+        if _key in dirty:
+            # the balloon was not cleared: English stays, no Arabic goes in
+            img.paste(orig.crop(paint), paint[:2])
+            if paint_boxes and paint in paint_boxes:
+                paint_boxes.remove(paint)
+            rep.english_kept = getattr(rep, "english_kept", 0) + 1
+            rep.notes.append("ص%d: بالونة سيبنا فيها الإنجليزي، المسح ما شالش النص" % number)
+            log.warning("p%d: balloon at %s was not cleared, its english kept and no "
+                        "arabic drawn: %r", number, _key, (blk.text or "")[:40])
+            continue
         log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
         box = _clip_to_bubble(box, bubbles)
         log.info("p%d: erase box %s, draw box %s, page %dx%d",
