@@ -95,7 +95,7 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
         log.warning("p%d: the unread-ink read failed: %s", number, exc)
         missed = []
     try:
-        missed = list(missed or ()) + _bubble_blocks(img_orig, cfg, bubbles, number)
+        missed = list(missed or ()) + _unlettered_bubble_blocks(img_orig, cfg, bubbles, number)
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
         log.warning("p%d: the bubble read failed: %s", number, exc)
     missed_ids = {id(b) for b in (missed or ())}
@@ -2008,7 +2008,7 @@ def _missed_blocks(img, cfg, blocks, painted) -> list:
     return found
 
 
-def _bubble_blocks(img, cfg, bubbles, number) -> list:
+def _unlettered_bubble_blocks(img, cfg, bubbles, number) -> list:
     """Read every detected bubble that has no Arabic drawn in it, whole, at 2x.
 
     A big bold line ("WHERE IS HE?!!", "OI!!! WHAT AM I SUPPOSED TO DO WITH THIS
