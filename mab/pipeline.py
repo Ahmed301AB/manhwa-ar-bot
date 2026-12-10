@@ -2183,6 +2183,16 @@ def _blank_boxes(orig, out, boxes, ink: int = 12, min_ink: int = 80,
         after = int((np.abs(na[py0:py1, px0:px1] - ref) > ink).sum())
         if after < keep * before:
             bad.append((px0, py0, px1, py1, before))
+            continue
+        # A faint ghost of the erased English still counts as lettering at twelve
+        # levels, so a bubble that kept its ghost and got no Arabic passed the
+        # count test (chapter 24 page 3: the draw was logged and the Arabic went
+        # somewhere else). Contrast tells them apart: the English was strong, the
+        # ghost is not, and a drawn Arabic line is.
+        peak_before = float(np.percentile(np.abs(oa[py0:py1, px0:px1] - ref), 99))
+        peak_after = float(np.percentile(np.abs(na[py0:py1, px0:px1] - ref), 99))
+        if peak_before >= 60.0 and peak_after < 30.0:
+            bad.append((px0, py0, px1, py1, before))
     return bad
 
 
