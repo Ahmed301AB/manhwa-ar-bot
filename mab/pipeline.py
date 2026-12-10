@@ -1277,7 +1277,9 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
             if (not force and not _plausible_english(blk.text)
-                    and not getattr(blk, "from_bubble_crop", False)):
+                    and not getattr(blk, "from_bubble_crop", False)
+                    and not (ground == "light" and _short_read(blk.text))
+                    and not _short_bubble_line(blk.text, blk.box, bubbles, orig)):
                 # a block read from inside a bubble is a line even when the read
                 # is one short word with no vowel in it ("HMP?"), which is what
                 # the plausibility test is there to reject on the open page
@@ -1714,6 +1716,22 @@ def _plausible_english(text: str) -> bool:
     return key in _SHORT_LINES or key in _INTERJECTIONS
 
 
+def _short_read(text) -> bool:
+    """True when a read is two to six letters in at most two tokens.
+
+    "HM?" comes back from OCR as "HM2". On the open page a scrap like that is
+    noise, but inside a bubble it is a person saying something short, and the
+    plausibility test has nothing to hold on to.
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    letters = re.sub(r"[^A-Za-z]", "", t)
+    if not 2 <= len(letters) <= 6:
+        return False
+    return len(re.findall(r"[A-Za-z]+", t)) <= 2
+
+
 def _short_bubble_line(text, box, bubbles, orig) -> bool:
     """True when a short read sits in a detected bubble, so it is a spoken line.
 
@@ -1725,13 +1743,7 @@ def _short_bubble_line(text, box, bubbles, orig) -> bool:
     enough to let "HM?", "EH?", "OI!!" through and far too little to let a
     shading read ("aA i a a a 1 aan") through.
     """
-    t = (text or "").strip()
-    if not t or not bubbles or orig is None:
-        return False
-    letters = re.sub(r"[^A-Za-z]", "", t)
-    if not 2 <= len(letters) <= 6:
-        return False
-    if len(re.findall(r"[A-Za-z]+", t)) > 2:
+    if not bubbles or orig is None or not _short_read(text):
         return False
     try:
         return _inside_bubble(orig, box, bubbles)
