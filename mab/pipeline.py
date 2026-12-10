@@ -83,10 +83,29 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
         log.warning("p%d: the source-page read failed: %s", number, exc)
         seen = []
+    # A bubble the page pass could not read at all is exactly the bubble that
+    # keeps its English: tesseract read p3's "IT'S THE VAN!" as "It' TX", one
+    # short token, so it never became a candidate and no retry could reach it.
+    # _missed_blocks reads the ink nobody read yet on a fine grid, at three
+    # times the size, which is the only read that finds these lines. Its finds
+    # go through every guard below and through _letter_blocks.
+    try:
+        missed = _missed_blocks(img_orig, cfg, blocks, painted)
+    except Exception as exc:  # noqa: BLE001 - never stop a page for this
+        log.warning("p%d: the unread-ink read failed: %s", number, exc)
+        missed = []
+    missed_ids = {id(b) for b in (missed or ())}
+    seen = list(seen or ()) + list(missed or ())
+    if missed:
+        log.info("p%d: unread ink gave %d more candidate(s)", number, len(missed))
     ready, cands = [], 0
     for b in seen or ():
-        words = re.findall(r"[A-Za-z]{3,}", b.text or "")
-        if len(words) < 2:
+        words = re.findall(r"[A-Za-z]{2,}", b.text or "")
+        if not words:
+            continue
+        if len(words) < 2 and id(b) not in missed_ids:
+            # a whole-page read needs two words to be worth a call; a read of
+            # the ink itself does not, because that is how "HM?" was missed
             continue
         if _drawn_on(number, b.box):
             continue
