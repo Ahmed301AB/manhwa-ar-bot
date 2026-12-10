@@ -1606,10 +1606,19 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 # Arabic is already drawn on it, and comparing against the
                 # untouched page refused three good erases on chapter 24 page 2
                 _before_erase = img.copy()
-                _own = _erase_letters(img, orig, blk.box, regions=[blk.box], avoid=painted)
+                # the region used to be the block's own box, and the erase keeps
+                # nothing outside the region it is given: the end of every line
+                # the OCR clipped was out of reach by construction. Page 2's top
+                # balloon kept "USED", "OWN" and "ON" that way. Give it the box
+                # widened by the same rule the crop uses.
+                _px = max(8, min(160, (blk.x1 - blk.x0) // 2))
+                _py = max(8, min(24, (blk.y1 - blk.y0) // 16))
+                _wide = (max(0, blk.x0 - _px), max(0, blk.y0 - _py),
+                         min(img.width, blk.x1 + _px), min(img.height, blk.y1 + _py))
+                _own = _erase_letters(img, orig, blk.box, regions=[_wide], avoid=painted)
                 if _own is not None:
-                    _allow = (max(0, blk.x0 - 8), max(0, blk.y0 - 8),
-                              min(img.width, blk.x1 + 8), min(img.height, blk.y1 + 8))
+                    _allow = (max(0, _wide[0] - 8), max(0, _wide[1] - 8),
+                              min(img.width, _wide[2] + 8), min(img.height, _wide[3] + 8))
                     if _outside_unchanged(_own[0], _before_erase, _allow):
                         img = _own[0]
                         covered = _own
