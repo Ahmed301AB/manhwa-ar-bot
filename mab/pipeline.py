@@ -1618,8 +1618,9 @@ def _ink_density(img, box, number, rep=None) -> float:
         worst = getattr(rep, "ink_worst", None)
         if worst is None:
             worst = rep.ink_worst = {}
-        if number not in worst or d < worst[number][0]:
-            worst[number] = (d, (x0, y0, x1, y1))
+        # one entry per lettered box, not per page: the page line counts them,
+        # and keying by page number made every page report "1 lettered box"
+        worst[len(worst)] = (d, (x0, y0, x1, y1))
     return d
 
 

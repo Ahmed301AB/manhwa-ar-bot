@@ -299,6 +299,54 @@ def _chord(region, y: float) -> int:
     return int(2 * a * (t ** 0.5) * 0.94)
 
 
+def _enclosed_paper(orig_arr, box, region, pad: int = 30, inset: int = 4):
+    """The paper inside the balloon's own outline, as (ox, oy, mask) or None.
+
+    The inner rectangle is not the balloon: a jagged or elliptical bubble holds
+    less than its box, so lettering fitted to the box crosses the outline (the
+    first line above the top edge, the last one lying on the artwork). The
+    interior is the paper the outline closes off from the page's own
+    background, and it is found on the untouched page: by the time the Arabic
+    is drawn, the paint has taken the outline away inside the box and the
+    bubble's paper there joins the panel around it.
+
+    A balloon whose outline is open has no interior to find, and the caller
+    keeps the paper window it already had.
+    """
+    if orig_arr is None or region is None:
+        return None
+    from scipy import ndimage
+    H, W = orig_arr.shape[:2]
+    rx0, ry0, rx1, ry1 = (int(v) for v in region)
+    ox = max(0, min(rx0, int(box[0])) - pad)
+    oy = max(0, min(ry0, int(box[1])) - pad)
+    ex = min(W, max(rx1, int(box[2])) + pad)
+    ey = min(H, max(ry1, int(box[3])) + pad)
+    if ex - ox < 40 or ey - oy < 30:
+        return None
+    crop = np.asarray(orig_arr[oy:ey, ox:ex]).astype(np.int16)
+    light = crop >= 200
+    lab, n = ndimage.label(light)
+    if not n:
+        return None
+    edge = np.concatenate([lab[0, :], lab[-1, :], lab[:, 0], lab[:, -1]])
+    outside = {int(v) for v in np.unique(edge) if v}
+    cy = min(max(((ry0 + ry1) // 2) - oy, 0), lab.shape[0] - 1)
+    cx = min(max(((rx0 + rx1) // 2) - ox, 0), lab.shape[1] - 1)
+    idx = int(lab[cy, cx])
+    if idx == 0 or idx in outside:
+        sub = lab[max(0, ry0 - oy):max(0, ry1 - oy), max(0, rx0 - ox):max(0, rx1 - ox)]
+        sizes = np.bincount(lab.ravel())
+        cand = [int(c) for c in np.unique(sub) if c and int(c) not in outside]
+        if not cand:
+            return None
+        idx = max(cand, key=lambda c: int(sizes[c]))
+    m = ndimage.binary_fill_holes(lab == idx)
+    if int(m.sum()) < 3000:
+        return None
+    return ox, oy, ndimage.binary_erosion(m, iterations=max(1, inset))
+
+
 def _paper_window(img, box, grow: float = 2.6):
     """The bubble's own paper around this box, as (ox, oy, mask), or None.
 
@@ -582,6 +630,13 @@ def draw_arabic(
     # the bubble's own paper; the old fit is measured first so a page that used
     # to spill is named in the log instead of quietly improving.
     win = _paper_window(img, box)
+    # the balloon's own inside, found on the untouched page, beats the paper
+    # the painted box now sits in: after the paint the bubble's paper and the
+    # panel around it are one light area, and a line fitted to that area sits
+    # above the balloon's outline and on the drawing below it
+    _closed = _enclosed_paper(orig_arr, box, region)
+    if _closed is not None:
+        win = _closed
     if ceiling is not None and (win is None or not region):
         # The original English fitted inside its bubble, so the block's own box
         # is a ceiling the Arabic may not cross where the paper cannot be found
@@ -689,7 +744,11 @@ def draw_arabic(
     # absolute floor stops a huge English from demanding more than a reader needs.
     absolute = max(8, int(round(FLOOR_PX * img.width / 800.0)))
     floor = min(int(FLOOR_RATIO * en_h), absolute) if en_h >= 12 else 0
-    if en_h >= 12 and font.size < FLOOR_RATIO * en_h:
+    if en_h >= 12 and floor <= font.size < FLOOR_RATIO * en_h:
+        # under the ratio but at or above the absolute cap: the line is lettered
+        # because the cap says a bigger English does not need a bigger Arabic.
+        # Logged only when it is really lettered, or the note reads as a lie on a
+        # line the floor then refuses.
         log.info("p%d: arabic at %d px is %.0f%% of the %d px english, lettered anyway: %r",
                  number, font.size, 100.0 * font.size / max(1, en_h), en_h, text[:40])
     if floor and font.size < floor:
@@ -701,6 +760,17 @@ def draw_arabic(
     # returns true and lands somewhere else can be told from one that never
     # landed at all. A box given to the renderer is a request, not a result.
     _snap = None
+    _pre = None
+    if _closed is not None:
+        # what the balloon's inside held before this draw, so anything painted
+        # outside it can be put back: no drawn pixel may fall outside the
+        # balloon, whatever the fit thought
+        try:
+            _pre = img.crop((_closed[0], _closed[1],
+                             _closed[0] + _closed[2].shape[1],
+                             _closed[1] + _closed[2].shape[0])).copy()
+        except Exception:  # noqa: BLE001 - the clip below is then skipped
+            _pre = None
     _p0 = (max(0, x0 - 40), max(0, y0 - 40),
            min(img.width, x1 + 40), min(img.height, y1 + 40))
     try:
@@ -717,6 +787,21 @@ def draw_arabic(
             **_draw_args(),
         )
         y += int(font.size * LINE_SPACING)
+    if _pre is not None:
+        try:
+            _box2 = (_closed[0], _closed[1],
+                     _closed[0] + _closed[2].shape[1], _closed[1] + _closed[2].shape[0])
+            _cur = np.asarray(img.crop(_box2))
+            _old = np.asarray(_pre)
+            _bad = (np.abs(_cur.astype(np.int16) - _old.astype(np.int16)).sum(axis=2) > 0) & ~_closed[2]
+            if _bad.any():
+                _arr = _cur.copy()
+                _arr[_bad] = _old[_bad]
+                img.paste(Image.fromarray(_arr), (_box2[0], _box2[1]))
+                log.info("p%d: %d px of arabic outside the balloon clipped: %r",
+                         number, int(_bad.sum()), text[:30])
+        except Exception as exc:  # noqa: BLE001 - a clip that fails never stops a page
+            log.warning("p%d: the balloon clip failed: %s", number, exc)
     if _snap is not None:
         try:
             _now = np.asarray(img.crop(_p0)).astype(np.int16)
