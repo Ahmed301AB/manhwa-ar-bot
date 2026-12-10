@@ -1647,7 +1647,6 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
         return None
     W, H = img.size
     x0, y0, x1, y1 = (int(v) for v in box)
-    x0b, y0b, x1b, y1b = x0, y0, x1, y1     # the line's own box, before the pad
     x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
     x1, y1 = min(W, x1 + pad), min(H, y1 + pad)
     if x1 - x0 < 8 or y1 - y0 < 8:
@@ -1716,7 +1715,6 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
         if ix1 > ix0 and iy1 > iy0:
             keep[iy0:iy1, ix0:ix1] = False
     # never take the bubble's own outline with a letter that touches it
-    inset_mask = np.ones_like(ink)
     for (rx0, ry0, rx1, ry1) in regions:
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
@@ -1727,109 +1725,9 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
         if mx1 > mx0 and my1 > my0:
             m[my0:my1, mx0:mx1] = True
             keep &= m
-            inset_mask = m
         break
     if int(keep.sum()) < 12:
         return None
-    fill = np.zeros_like(keep)
-    if not dark_ground:
-        # White lettering with a dark outline is a thin closed contour around the
-        # bubble's own paper: the ink test sees only the outline, so erasing the
-        # contour alone leaves the white letter standing on the paper as a white
-        # shape with a grey rim, which is what chapter 36 page 9 still shows
-        # ("WHY IS THAT SO?"). A kept mark that encloses a bright interior is
-        # that outline; the inside is the letter, and both go.
-        flab, fn = ndimage.label(keep)
-        for rid, sl in enumerate(ndimage.find_objects(flab), start=1):
-            if sl is None:
-                continue
-            comp = (flab[sl] == rid)
-            area = int(comp.sum())
-            if area < 8:
-                continue
-            filled = ndimage.binary_fill_holes(comp)
-            if int(filled.sum()) < 2.0 * area:
-                continue                      # a solid mark, not an outline
-            h = sl[0].stop - sl[0].start
-            w = sl[1].stop - sl[1].start
-            if h > 0.5 * bh or w > 0.5 * bw:
-                continue                      # the bubble's own outline
-            inside = filled & ~comp
-            if int(inside.sum()) < 4:
-                continue
-            if float(np.median(crop[sl][inside])) < ground - 25:
-                continue                      # a dark shape ringed by a line: art
-            fill[sl] |= inside
-        # White lettering on a light bubble is the opposite way round from the
-        # dark lettering everything above looks for: the letters are BRIGHTER
-        # than the paper and ringed by a soft grey rim, so an ink test that wants
-        # dark marks never sees them and chapter 36 page 9 kept "WHY IS THAT SO?"
-        # in English under its Arabic. A bright island inside the bubble's own
-        # inset, letter-sized, with a darker rim around it, is a letter: the
-        # island, its rim and the soft halo round that all go, filled with the
-        # bubble's own paper.
-        # The reference is the bubble's own paper, measured on the paper around
-        # the line rather than from the crop's median or a fifteen-pixel window:
-        # a crop tight around white letters is mostly letter, and a window
-        # centred inside one is all letter, so either would call the letter the
-        # paper and erase it into a hollow outline.
-        # a frame of paper just around the line's own box: the bubble's bbox is
-        # a rectangle, and its corners are whatever the page has there, so the
-        # whole inset is no guide to the paper this line was lettered on
-        _ring = np.zeros_like(inset_mask)
-        _rx0, _ry0 = max(0, x0b - 10 - x0), max(0, y0b - 10 - y0)
-        _rx1, _ry1 = min(bw, x1b + 10 - x0), min(bh, y1b + 10 - y0)
-        if _rx1 > _rx0 and _ry1 > _ry0:
-            _ring[_ry0:_ry1, _rx0:_rx1] = True
-        _ix0, _iy0 = max(0, x0b - x0), max(0, y0b - y0)
-        _ix1, _iy1 = min(bw, x1b - x0), min(bh, y1b - y0)
-        if _ix1 > _ix0 and _iy1 > _iy0:
-            _ring[_iy0:_iy1, _ix0:_ix1] = False
-        _ring &= inset_mask
-        if int(_ring.sum()) < 200:
-            _ring = inset_mask
-        paper_ref = float(np.median(crop[_ring])) if _ring.any() else ground
-        bright = (crop > paper_ref + 8) & inset_mask
-        blab, bn = ndimage.label(bright)
-        for rid, sl in enumerate(ndimage.find_objects(blab), start=1):
-            if sl is None:
-                continue
-            comp = (blab[sl] == rid)
-            area = int(comp.sum())
-            if area < 40:
-                continue
-            h = sl[0].stop - sl[0].start
-            w = sl[1].stop - sl[1].start
-            if h < 6 or h > 0.45 * bh or w > 0.45 * bw:
-                continue                      # the bubble's paper, or a panel
-            if sl[0].start <= 1 or sl[1].start <= 1 or sl[0].stop >= bh - 1 or sl[1].stop >= bw - 1:
-                continue                      # runs off the crop: not a letter
-            full = (blab == rid)
-            med = float(np.median(crop[sl][comp]))
-            ring = ndimage.binary_dilation(full, iterations=3) & ~full
-            if ring.any() and float(np.median(crop[ring])) > med - 8:
-                continue                      # nothing darker around it: a highlight
-            if med < paper_ref + 10:
-                continue                      # brighter than the paper by nothing
-            gx0, gy0 = max(0, sl[1].start - 5), max(0, sl[0].start - 5)
-            gx1, gy1 = min(bw, sl[1].stop + 5), min(bh, sl[0].stop + 5)
-            boxmask = np.zeros_like(fill)
-            boxmask[gy0:gy1, gx0:gx1] = True
-            around = boxmask & ~full
-            if not around.any():
-                continue
-            paper_here = paper_ref
-            if paper_here >= med - 8:
-                continue                      # the island is the paper: nothing to do
-            fill |= full | (ndimage.binary_dilation(full, iterations=4) & (crop < med - 6))
-            # the soft rim: off the paper around the letter, and never the paper
-            # itself, so a bad estimate here cannot paint a pale block on the
-            # bubble
-            fill |= (boxmask & (np.abs(crop - paper_here) > 4)
-                     & (np.abs(crop - paper_ref) > 4) & (crop < med - 3))
-        if fill.any():
-            keep |= fill
-            log.info("erased %d px inside outlined lettering", int(fill.sum()))
     ys, xs = np.nonzero(keep)
     # the core is the letters, the edge is the soft rim within two pixels of
     # them: alpha a twentieth and up, no wider, so nothing of the paper beyond
@@ -1855,12 +1753,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # gradient or a speed line across the panel is followed and a flat panel
     # stays flat
     paper_g = ndimage.median_filter(
-        np.where((strength >= 0.05) | fill, local, crop).astype(np.int16), size=15)
-    if fill.any():
-        # a letter's inside is bright paper, so a window centred on it measures
-        # the letter: fill the whole shape with the paper measured around the
-        # line, or the letter is painted back in its own white
-        paper_g = np.where(fill, np.int16(paper_ref), paper_g).astype(np.int16)
+        np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
     paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / flat_g), 0, 255)
     patch = crop_rgb.copy()
     patch[erase] = paper_map[erase].astype(np.uint8)
