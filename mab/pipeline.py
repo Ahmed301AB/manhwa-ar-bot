@@ -2189,8 +2189,11 @@ def _blank_boxes(orig, out, boxes, ink: int = 12, min_ink: int = 80,
         # count test (chapter 24 page 3: the draw was logged and the Arabic went
         # somewhere else). Contrast tells them apart: the English was strong, the
         # ghost is not, and a drawn Arabic line is.
-        peak_before = float(np.percentile(np.abs(oa[py0:py1, px0:px1] - ref), 99))
-        peak_after = float(np.percentile(np.abs(na[py0:py1, px0:px1] - ref), 99))
+        # on the painted box itself, not the padded area: the pad reaches the
+        # bubble's own outline, and the outline is strong ink on both sides, so a
+        # peak measured there always looks like a drawn line (chapter 24 page 3)
+        peak_before = float(np.percentile(np.abs(oa[y0:y1, x0:x1] - ref), 99))
+        peak_after = float(np.percentile(np.abs(na[y0:y1, x0:x1] - ref), 99))
         if peak_before >= 60.0 and peak_after < 30.0:
             bad.append((px0, py0, px1, py1, before))
     return bad
