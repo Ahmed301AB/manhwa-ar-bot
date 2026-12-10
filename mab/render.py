@@ -12,6 +12,14 @@ log = logging.getLogger(__name__)
 # a line may be lettered down to this share of the English letter height, and
 # no smaller: below it the English stays, because a smear is worse than English
 FLOOR_RATIO = 0.55
+# ...but the ratio is capped by an absolute floor, in pixels of letter height on
+# an 800 px wide page (scaled by the page width). Without the cap a bubble whose
+# English is unusually large sets an impossible bar: chapter 37 page 23 has 108
+# and 133 px English, which demanded 59 and 73 px of Arabic and refused a
+# perfectly readable 48 px line. Without the ratio, small bubbles lose their
+# Arabic entirely: a purely absolute floor refused twelve lines on chapter 24
+# that had been lettered at 11 to 37 px all along.
+FLOOR_PX = 40
 HAS_RAQM = features.check("raqm")
 try:  # optional: only needed on Pillow builds without libraqm
     import arabic_reshaper
@@ -677,10 +685,16 @@ def draw_arabic(
     # bubble's paper allows, and only a line that would come out under that is
     # left as drawn.
     en_h = _ink_height(orig_arr, ceiling) if (orig_arr is not None and ceiling) else 0
-    floor = max(8, int(FLOOR_RATIO * en_h)) if en_h >= 12 else 0
+    # The smaller of the two guards wins: the ratio protects a small bubble, the
+    # absolute floor stops a huge English from demanding more than a reader needs.
+    absolute = max(8, int(round(FLOOR_PX * img.width / 800.0)))
+    floor = min(int(FLOOR_RATIO * en_h), absolute) if en_h >= 12 else 0
+    if en_h >= 12 and font.size < FLOOR_RATIO * en_h:
+        log.info("p%d: arabic at %d px is %.0f%% of the %d px english, lettered anyway: %r",
+                 number, font.size, 100.0 * font.size / max(1, en_h), en_h, text[:40])
     if floor and font.size < floor:
-        log.warning("p%d: arabic would be %d px against %d px english, left as drawn: %r",
-                    number, font.size, en_h, text[:40])
+        log.warning("p%d: arabic would be %d px, under the %d px floor, left as drawn: %r",
+                    number, font.size, floor, text[:40])
         return False
     y = y0 + max(0, (box_h - need_h) // 2)
     # What the renderer actually paints, measured on the image, so a draw that

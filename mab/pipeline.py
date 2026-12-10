@@ -1563,6 +1563,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             rep.translated += 1
             drawn.append(box)
             _DRAWN[(number, tuple(blk.box))] = True
+            _ink_density(img, box, number, rep)
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
             # paint that stays behind with nothing drawn in it is a hole in the
@@ -1579,6 +1580,47 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
 
 
 _GREY_CACHE = []
+
+
+# How much of a lettered bubble's inside should be ink. Below the low mark the
+# bubble came out empty or the draw landed nowhere; above the high mark the
+# Arabic is cramped or collapsed on itself. Both are measured on the pixels the
+# draw actually painted, not on what the renderer said it did.
+INK_LOW = 0.08
+INK_HIGH = 0.47
+INK_DARK = 140
+
+
+def _ink_density(img, box, number, rep=None) -> float:
+    """Ink density inside a lettered box, logged per bubble, worst per page.
+
+    A cheap quality check with no API: the share of pixels darker than 140 inside
+    the box the Arabic was drawn in. The page's score is its worst bubble, not
+    the average, because one empty or collapsed bubble ruins the page.
+    """
+    try:
+        x0, y0, x1, y1 = (int(v) for v in box)
+        crop = np.asarray(img.crop((x0, y0, x1, y1)).convert("L"))
+        if crop.size < 64:
+            return 0.0
+        d = float((crop < INK_DARK).mean())
+    except Exception:  # noqa: BLE001 - a measurement never stops a page
+        return 0.0
+    if d < INK_LOW:
+        log.warning("p%d: ink density %.1f%% in %s, the bubble looks empty",
+                    number, 100 * d, (x0, y0, x1, y1))
+    elif d > INK_HIGH:
+        log.warning("p%d: ink density %.1f%% in %s, the line looks cramped",
+                    number, 100 * d, (x0, y0, x1, y1))
+    else:
+        log.info("p%d: ink density %.1f%% in %s", number, 100 * d, (x0, y0, x1, y1))
+    if rep is not None:
+        worst = getattr(rep, "ink_worst", None)
+        if worst is None:
+            worst = rep.ink_worst = {}
+        if number not in worst or d < worst[number][0]:
+            worst[number] = (d, (x0, y0, x1, y1))
+    return d
 
 
 def _gray(orig):
@@ -3567,6 +3609,11 @@ def run(
                     i, total, ltim.get("ocr", 0.0), ltim.get("translate", 0.0),
                     ltim.get("draw", 0.0),
                 )
+                _w = getattr(lrep, "ink_worst", None) or {}
+                if _w:
+                    _d, _b = min(_w.values(), key=lambda v: v[0])
+                    log.info("page %d ink density: worst %.1f%% at %s over %d lettered box(es)",
+                             i, 100 * _d, _b, len(_w))
                 if progress:
                     progress(i, total)
 
