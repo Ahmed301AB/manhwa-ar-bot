@@ -1395,7 +1395,35 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 _inner = _reg
                 _rx0, _ry0, _rx1, _ry1 = _reg
                 _own = max(1, (blk.x1 - blk.x0) * (blk.y1 - blk.y0))
-                if (_rx1 - _rx0) * (_ry1 - _ry0) <= 6 * _own:
+                # One block, one bubble. A region that does not hold the block's
+                # own box, or that has another line's box inside it, spans two
+                # balloons: the block is then erased and lettered in the wrong
+                # one, which is how chapter 24 page 3 lost "MISTER MARU IS
+                # COMING." from the left bubble and put its Arabic in the right
+                # one. The pairing is logged for every block, grown or not, so a
+                # wrong assignment shows in the log without a special build.
+                _holds = (_rx0 - 4 <= blk.x0 and _ry0 - 4 <= blk.y0
+                          and _rx1 + 4 >= blk.x1 and _ry1 + 4 >= blk.y1)
+                _inside = []
+                try:
+                    for _b in blocks:
+                        if _b is blk:
+                            continue
+                        _cx = (_b.x0 + _b.x1) / 2.0
+                        _cy = (_b.y0 + _b.y1) / 2.0
+                        if _rx0 <= _cx <= _rx1 and _ry0 <= _cy <= _ry1:
+                            _inside.append(_b.box)
+                except NameError:
+                    _inside = []
+                log.info("p%d: bubble %s for block %s: holds=%s, other lines inside=%d",
+                         number, _reg, (blk.x0, blk.y0, blk.x1, blk.y1), _holds, len(_inside))
+                if not _holds or _inside:
+                    _inner = None
+                    log.warning("p%d: bubble %s refused for the wipe, %s: %r", number, _reg,
+                                "it does not hold the block" if not _holds
+                                else "it holds %d other line(s)" % len(_inside),
+                                (blk.text or "")[:40])
+                elif (_rx1 - _rx0) * (_ry1 - _ry0) <= 6 * _own:
                     blk.x0, blk.y0 = min(blk.x0, _rx0 + 4), min(blk.y0, _ry0 + 4)
                     blk.x1, blk.y1 = max(blk.x1, _rx1 - 4), max(blk.y1, _ry1 - 4)
                     log.info("p%d: block grown to its bubble %s for the wipe",
@@ -1408,7 +1436,9 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # just the line's own box: the tail of the line under the OCR box, a
             # number at the top of the bubble and a fragment beside it are the
             # same English and have to go with it.
-            _ebox = _bubble_region_for(blk.box, bubbles) or blk.box
+            # the bubble this block was accepted for, never a region it was
+            # refused: a refused region would erase the wrong balloon's English
+            _ebox = _inner or blk.box
             covered = _erase_letters(img, orig, _ebox, regions=bubbles, avoid=painted)
             if covered is not None:
                 _erased = True
