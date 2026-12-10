@@ -1156,6 +1156,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (b.text or "")[:40])
                 continue
+            if _numeric_noise(b.text):
+                rep.skipped_sfx += 1
+                log.info("a number, not a line, left as drawn: %r", (b.text or "")[:40])
+                continue
             if (not _plausible_english(b.text)
                     and not getattr(b, "from_bubble_crop", False)
                     and not _short_bubble_line(b.text, b.box, bubbles, orig)):
@@ -1266,6 +1270,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if not force and ((blk.y1 - blk.y0) < 24 or (blk.x1 - blk.x0) < 34):
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
+                continue
+            if not force and _numeric_noise(blk.text):
+                rep.skipped_sfx += 1
+                log.info("a number, not a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
             if (not force and not _plausible_english(blk.text)
                     and not getattr(blk, "from_bubble_crop", False)
@@ -1705,6 +1713,25 @@ def _plausible_english(text: str) -> bool:
         return key1 in _SHORT_LINES or key1 in _INTERJECTIONS or key1 in _ONE_WORD_LINES
     key = re.sub(r"[^a-z]", "", t.lower())
     return key in _SHORT_LINES or key in _INTERJECTIONS
+
+
+def _numeric_noise(text) -> bool:
+    """True when a read is a number, not a spoken line.
+
+    OCR answers on a wanted notice, a licence plate or a caption's rule with
+    "95", "02,0000" or "7H", and those were lettered into the page as Arabic:
+    "نحن نتفهم أن لي ميونغ هي 95 مفقود حاليا" on page 4 of chapter 35. A read
+    with no letters at all, or with one or two letters beside its digits, is a
+    number and is left exactly as drawn. A line that carries real words and a
+    number ("MANAGER HA 16 GOING TO JAPAN?!") is untouched.
+    """
+    t = (text or "").strip()
+    if not t or not re.search(r"\d", t):
+        return False
+    words = re.findall(r"[A-Za-z]+", t)
+    if not words:
+        return True
+    return len(words) <= 2 and sum(len(w) for w in words) <= 2
 
 
 def _short_read(text) -> bool:
