@@ -934,51 +934,50 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
 LEFT_KEEP = 150
 
 
-def _english_left(img, orig, region) -> int:
-    """Letter-shaped ink in a bubble that is dark in the source and dark now.
+def _english_left(img, orig, box, region) -> int:
+    """Letter-shaped ink on the balloon's own paper that is dark in both images.
 
     Our own Arabic is dark now and light in the source, so it is never counted.
-    The bubble's outline is too long to be a letter, and the panel around it
-    touches the crop's edge, so neither is counted either.
+    Neither is the art behind the bubble: the region is the balloon's bounding
+    box, and its corners hold the drawing, which is dark in both images and
+    unchanged. Measuring inside the paper the balloon's outline closes off
+    leaves only what was drawn on the bubble itself.
     """
     from scipy import ndimage
+    from . import render
     a = np.asarray(img.convert("L")).astype(np.int16)
-    o = np.asarray(orig.convert("L")).astype(np.int16)
-    H, W = a.shape
-    x0, y0 = max(0, int(region[0])), max(0, int(region[1]))
-    x1, y1 = min(W, int(region[2])), min(H, int(region[3]))
-    if x1 - x0 < 40 or y1 - y0 < 30:
+    o = _gray(orig)
+    if o is None:
         return 0
-    cur = a[y0:y1, x0:x1]
-    src = o[y0:y1, x0:x1]
-    left = (cur < 150) & (src < 150)
+    enc = render._enclosed_paper(o, box, region)
+    if enc is None:
+        return -1                       # no closed outline: nothing to judge on
+    ox, oy, m = enc
+    h, w = m.shape
+    x1, y1 = min(a.shape[1], ox + w), min(a.shape[0], oy + h)
+    if x1 - ox < 40 or y1 - oy < 30:
+        return 0
+    cur = a[oy:y1, ox:x1]
+    src = o[oy:y1, ox:x1]
+    keep = m[:y1 - oy, :x1 - ox]
+    left = (cur < 150) & (src < 150) & keep
     if int(left.sum()) < 40:
         return 0
     lab, n = ndimage.label(left)
     if not n:
         return 0
-    edge = np.zeros_like(left)
-    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
-    touch = set(np.unique(lab[edge & left]).tolist()) - {0}
     sizes = np.bincount(lab.ravel())
     objs = ndimage.find_objects(lab)
     total = 0
     for rid in range(1, n + 1):
-        if rid in touch or sizes[rid] < 25:
+        if sizes[rid] < 25:
             continue
         sl = objs[rid - 1]
         if sl is None:
             continue
-        h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
-        if h > 80 or w > 260:
-            continue
-        # a letter sits on the bubble's paper: judged on the ground around it,
-        # because a bold glyph fills most of its own box. A patch of dark art
-        # inside the bubble is a shape on a dark ground and is never a letter.
-        pad = max(6, h // 2)
-        py0, py1 = max(0, sl[0].start - pad), min(src.shape[0], sl[0].stop + pad)
-        px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
-        if float((src[py0:py1, px0:px1] > 175).mean()) < 0.55:
+        hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        # a letter is small; a fold or a guard rail is not
+        if hh > 80 or ww > 260:
             continue
         total += int(sizes[rid])
     return total
@@ -990,7 +989,10 @@ def _english_guard(img, orig, drawn, bubbles, number, rep):
         return img
     for box in list(drawn):
         region = _region_of(box, bubbles) or box
-        n = _english_left(img, orig, region)
+        n = _english_left(img, orig, box, region)
+        if n < 0:
+            log.info("p%d: no closed balloon at %s, english not judged", number, region)
+            continue
         log.info("p%d: leftover english %d px in the bubble at %s", number, n, region)
         if n < LEFT_KEEP:
             continue
