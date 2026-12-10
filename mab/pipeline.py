@@ -20,6 +20,53 @@ except Exception:  # pragma: no cover - scipy is a hard requirement
     ndimage = None
 
 
+class _OneShot:
+    """A step that may run once. The cap is this object, not a promise."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.used = False
+
+    def take(self) -> bool:
+        if self.used:
+            log.warning("%s was asked for a second time and refused", self.name)
+            return False
+        self.used = True
+        return True
+
+
+def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, paint_boxes,
+                  bubbles, grounds, stats):
+    """One verification pass, one retry, then the page is finished.
+
+    The page has already had its single OCR pass and its single batch
+    translation. This looks once at what is still in Latin on the page, asks
+    once for those lines only, and stops. Two one-shot tokens enforce the cap:
+    a second verification or a second retry is refused in code, whatever calls
+    it, and there is no loop here to run away with the chapter's time.
+    """
+    verify, retry = _OneShot(f"p{number} verify"), _OneShot(f"p{number} retry")
+    if not verify.take():
+        return img, blocks
+    try:
+        missing = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
+    except Exception as exc:  # noqa: BLE001 - never stop a page for this
+        log.warning("p%d: the verification pass failed: %s", number, exc)
+        missing = []
+    if missing:
+        missing = _drop_nested(_merge_overlaps(missing, img_orig))
+    log.info("fast page %d: verification pass found %d line(s) still in latin",
+             number, len(missing))
+    if missing and retry.take():
+        rep.blocks += len(missing)
+        img = _letter_blocks(img, missing, cfg, translator, rep, number, painted, stats,
+                             paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+        blocks = blocks + missing
+    log.info("fast page %d: one verify, one retry, %d line(s) left in the report",
+             number, rep.skipped_no_arabic)
+    return img, blocks
+
+
 def fast_page() -> bool:
     """One OCR pass and one batch translation per page, and nothing after it.
 
@@ -1165,7 +1212,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 key = re.sub(r"[^a-z]", "", (blk.text or "").lower())
                 if len((blk.text or "").split()) <= 1 and key in _SHORT_LINES:
                     ar = _SHORT_LINES[key]
-            if not ar:
+            if not ar and not fast_page():
                 # a model that answers nothing for one bare line usually answers
                 # the second time it is asked, so ask once more before giving up
                 try:
@@ -2526,6 +2573,9 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     bubbles = _bubble_regions(img_orig) if cfg.provider != "none" else None
     img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes,
                          orig=img_orig, bubbles=bubbles, grounds=grounds)
+    if cfg.provider != "none" and fast_page():
+        img, blocks = _recover_fast(img, img_orig, cfg, translator, rep, number, blocks,
+                                    painted, paint_boxes, bubbles, grounds, stats)
     if cfg.provider != "none" and not fast_page():
         inner = _interior_blocks(img_orig, cfg, painted, img, regions=bubbles)
         if inner:
