@@ -2001,7 +2001,18 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # levels off the local paper is that letter's own rim.
     edge = (((strength >= 0.05) | (np.abs(crop - local) >= 12))
             & ndimage.binary_dilation(core, iterations=2) & ~core)
-    erase = core | edge
+    # the old lettering is drawn with a white outline. On a white bubble that
+    # outline is invisible, but these balloons carry a light grey wash over the
+    # drawing, and the outline survived as white letters behind the Arabic
+    # ("USED OWN ON" on page 2, "WHERE IS SHE?" on page 1). Take it too: only
+    # within two pixels of a letter, only pixels brighter than the paper under
+    # them, and only on a light ground.
+    halo = ndimage.binary_dilation(core, iterations=2) & ~core & ~edge
+    if dark_ground:
+        halo &= (crop < local - 12)
+    else:
+        halo &= (crop > local + 12)
+    erase = core | edge | halo
     # the fill is the local paper, per pixel, so a gradient or a shaded panel is
     # filled with its own paper and not with a flat colour picked once
     flat_mask = strength < 0.05
