@@ -2200,6 +2200,18 @@ def _overlaps_bubble(box, regions, frac: float = 0.25) -> bool:
     return False
 
 
+def _reset_chapter_state() -> None:
+    """Forget everything the previous chapter left behind.
+
+    `_PREDRAWN` holds Arabic translated for a (page, box) and `_DRAWN` holds
+    every box this run drew into; `_drawn_on` matches on the page number alone.
+    Both are module-level, so a second chapter in the same process inherits the
+    first chapter's pages unless they are cleared here.
+    """
+    _PREDRAWN.clear()
+    _DRAWN.clear()
+
+
 # Arabic already translated and held for a specific block, keyed by (page, box).
 # The guarded verification puts the replacement here BEFORE anything is wiped, so
 # a bubble is only ever cleared when the Arabic that replaces it is in hand.
@@ -3005,6 +3017,14 @@ def run(
     cfg = cfg or Config.load()
     started = time.time()
     rep = Report(provider=cfg.provider)
+    # A new chapter starts with nothing carried over from the last one. These
+    # two dictionaries are module-level, and `_drawn_on` matches on the page
+    # number alone, so in a process that lettered one chapter and then another
+    # the second chapter's page 3 was skipped because the first chapter's page 3
+    # had drawn Arabic in that box. The bot runs one chapter per job today, but
+    # the render loop and any local test run more than one, and a page silently
+    # left in English is exactly the failure this review is about.
+    _reset_chapter_state()
     out_path = Path(out_path or (cfg.workdir / "chapter_ar.pdf"))
 
     referer = None
