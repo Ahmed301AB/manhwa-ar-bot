@@ -934,36 +934,47 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
 LEFT_KEEP = 150
 
 
-def _english_left(img, orig, region) -> int:
-    """Letter-shaped ink on a bubble's paper that is dark in both images.
+def _english_left(img, orig, region, paint_boxes=()) -> tuple[int, int]:
+    """Letter-shaped ink dark in both images: (inside the paint, outside it).
 
     Our own Arabic is dark now and light in the source, so it is never counted.
     Three filters keep the drawing out of it: the region is taken inside the
     bubble's ring, a letter is small (the art behind a bubble is a large shape
     or a fold), and a letter sits on light paper, judged on the ground around
     it rather than on its own box, because a bold glyph fills most of its box.
+
+    The split matters. Inside a paint box the line was covered, so whatever is
+    dark there is our own Arabic sitting on ink that was left behind; outside a
+    paint box nothing was covered at all, and English standing there is English
+    the reader can still see.
     """
     from scipy import ndimage
     a = np.asarray(img.convert("L")).astype(np.int16)
     o = _gray(orig)
     if o is None:
-        return 0
+        return 0, 0
     H, W = a.shape
     x0, y0 = max(0, int(region[0]) + 6), max(0, int(region[1]) + 6)
     x1, y1 = min(W, int(region[2]) - 6), min(H, int(region[3]) - 6)
     if x1 - x0 < 40 or y1 - y0 < 30:
-        return 0
+        return 0, 0
     cur = a[y0:y1, x0:x1]
     src = o[y0:y1, x0:x1]
     left = (cur < 150) & (src < 150)
     if int(left.sum()) < 40:
-        return 0
+        return 0, 0
+    pm = np.zeros_like(left)
+    for q in paint_boxes or ():
+        qx0, qy0 = max(0, int(q[0]) - 3 - x0), max(0, int(q[1]) - 3 - y0)
+        qx1, qy1 = min(x1 - x0, int(q[2]) + 3 - x0), min(y1 - y0, int(q[3]) + 3 - y0)
+        if qx1 > qx0 and qy1 > qy0:
+            pm[qy0:qy1, qx0:qx1] = True
     lab, n = ndimage.label(left)
     if not n:
-        return 0
+        return 0, 0
     sizes = np.bincount(lab.ravel())
     objs = ndimage.find_objects(lab)
-    total = 0
+    inside = outside = 0
     for rid in range(1, n + 1):
         if sizes[rid] < 25:
             continue
@@ -978,19 +989,24 @@ def _english_left(img, orig, region) -> int:
         px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
         if float((src[py0:py1, px0:px1] > 175).mean()) < 0.55:
             continue
-        total += int(sizes[rid])
-    return total
+        comp = lab[sl] == rid
+        if int((comp & pm[sl]).sum()) * 2 >= int(comp.sum()):
+            inside += int(sizes[rid])
+        else:
+            outside += int(sizes[rid])
+    return inside, outside
 
 
-def _english_guard(img, orig, drawn, bubbles, number, rep):
+def _english_guard(img, orig, drawn, bubbles, paint_boxes, number, rep):
     """Give back any bubble that still has readable English in it."""
     if not drawn or orig is None:
         return img
     for box in list(drawn):
         region = _region_of(box, bubbles) or box
-        n = _english_left(img, orig, region)
-        log.info("p%d: leftover english %d px in the bubble at %s", number, n, region)
-        if n < LEFT_KEEP:
+        inside, outside = _english_left(img, orig, region, paint_boxes)
+        log.info("p%d: leftover english in the bubble at %s: %d px outside the paint, "
+                 "%d px under it", number, region, outside, inside)
+        if outside < LEFT_KEEP:
             continue
         back = (max(0, int(region[0])), max(0, int(region[1])),
                 min(img.width, int(region[2])), min(img.height, int(region[3])))
@@ -999,7 +1015,7 @@ def _english_guard(img, orig, drawn, bubbles, number, rep):
         rep.english_kept = getattr(rep, "english_kept", 0) + 1
         rep.notes.append("ص%d: بالونة رجعت إنجليزي، عربي كان متركب على إنجليزي لسه ظاهر" % number)
         log.warning("p%d: %d px of english still readable in the bubble at %s, "
-                    "the arabic taken back and the english kept", number, n, back)
+                    "the arabic taken back and the english kept", number, outside, back)
     return img
 
 
@@ -3477,7 +3493,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # the sweep covers what it can reach; a bubble whose Arabic was drawn on
         # top of the English keeps it, so it is measured and given back here
         try:
-            img = _english_guard(img, img_orig, painted, bubbles, number, rep)
+            img = _english_guard(img, img_orig, painted, bubbles, paint_boxes, number, rep)
         except Exception as exc:  # noqa: BLE001 - never stop a page for this
             log.warning("p%d: the leftover-english guard failed: %s", number, exc)
         # the art check runs after every change to the page: ink that went away
