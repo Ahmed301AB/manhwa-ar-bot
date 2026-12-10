@@ -2041,11 +2041,11 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # pixel rim left out, so the halo cannot vote for itself.
     _ring = ndimage.binary_dilation(keep, iterations=2)
     _paper_lvl = float(np.median(crop[~_ring])) if (~_ring).any() else float(np.median(crop))
-    halo = ndimage.binary_dilation(core, iterations=2) & ~core & ~edge
+    halo = ndimage.binary_dilation(core, iterations=3) & ~core & ~edge
     if dark_ground:
-        halo &= (crop < _paper_lvl - 12)
+        halo &= (crop < _paper_lvl - 8)
     else:
-        halo &= (crop > _paper_lvl + 12)
+        halo &= (crop > _paper_lvl + 8)
     erase = core | edge | halo
     # the fill is the local paper, per pixel, so a gradient or a shaded panel is
     # filled with its own paper and not with a flat colour picked once
