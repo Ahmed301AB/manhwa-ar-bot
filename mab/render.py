@@ -335,6 +335,86 @@ def _paper_window(img, box, grow: float = 2.6):
     return ax0, ay0, ndimage.binary_erosion(m, iterations=4)
 
 
+def _ink_height(arr, box, dark: int = 140) -> int:
+    """Height in pixels of the tallest band of ink in `box`: one line of letters.
+
+    Used to know how big the English was before it was taken off the page, so the
+    Arabic that replaces it can be held to a floor instead of shrinking to a
+    smear that a reader cannot read (chapter 24 page 2: "هل جاءت لرؤية طبيب؟"
+    lettered small at the top of a bubble twice that size).
+    """
+    if arr is None:
+        return 0
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(arr.shape[1], x1), min(arr.shape[0], y1)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return 0
+    rows = (arr[y0:y1, x0:x1] < dark).sum(axis=1)
+    best = run = 0
+    for v in rows:
+        if v >= 2:
+            run += 1
+            best = max(best, run)
+        else:
+            run = 0
+    return int(best)
+
+
+def _safe_rect(win, box, limit=None, paper: float = 0.9):
+    """The room the bubble's own paper gives this line, as a box to letter into.
+
+    The OCR box is drawn tight around the English, and the Arabic was fitted to
+    it: on a bubble with twice that room the translation came out at the
+    English's size, in the English's corner, over a rectangle the old covers had
+    left behind. The boundary that matters is the paper the bubble is made of,
+    so the box grows outward one row or column at a time while what it adds is
+    still paper, and never past the bubble's own inside.
+    """
+    if win is None:
+        return box
+    ox, oy, m = win
+    h, w = m.shape
+    x0, y0, x1, y1 = (int(v) for v in box)
+    if limit is not None:
+        lx0, ly0, lx1, ly1 = (int(v) for v in limit)
+        x0, y0 = max(x0, lx0), max(y0, ly0)
+        x1, y1 = min(x1, lx1), min(y1, ly1)
+    ax0, ay0 = max(0, x0 - ox), max(0, y0 - oy)
+    ax1, ay1 = min(w, x1 - ox), min(h, y1 - oy)
+    if ax1 - ax0 < 8 or ay1 - ay0 < 8:
+        return box
+
+    def row_ok(y, a, b):
+        seg = m[y, a:b]
+        return bool(seg.size) and float(seg.mean()) >= paper
+
+    def col_ok(x, a, b):
+        seg = m[a:b, x]
+        return bool(seg.size) and float(seg.mean()) >= paper
+
+    for _ in range(600):
+        moved = False
+        if ay0 > 0 and row_ok(ay0 - 1, ax0, ax1):
+            ay0 -= 1
+            moved = True
+        if ay1 < h and row_ok(ay1, ax0, ax1):
+            ay1 += 1
+            moved = True
+        if ax0 > 0 and col_ok(ax0 - 1, ay0, ay1):
+            ax0 -= 1
+            moved = True
+        if ax1 < w and col_ok(ax1, ay0, ay1):
+            ax1 += 1
+            moved = True
+        if not moved:
+            break
+    nx0, ny0, nx1, ny1 = ox + ax0, oy + ay0, ox + ax1, oy + ay1
+    if nx1 - nx0 < x1 - x0 or ny1 - ny0 < y1 - y0:
+        return box                      # never hand back less room than the box had
+    return (nx0, ny0, nx1, ny1)
+
+
 def _layout_box(draw, layout, box):
     """The pixel box every line of `layout` covers, in page coordinates."""
     font, lines, need_h = layout
@@ -386,6 +466,7 @@ def draw_arabic(
     region: tuple[int, int, int, int] | None = None,
     number: int = 0,
     ceiling: tuple[int, int, int, int] | None = None,
+    orig_arr=None,
 ) -> bool:
     """Draw `text` centred inside `box`. False when it could not be made to fit."""
     x0, y0, x1, y1 = box
@@ -442,12 +523,13 @@ def draw_arabic(
     # the bubble's own paper; the old fit is measured first so a page that used
     # to spill is named in the log instead of quietly improving.
     win = _paper_window(img, box)
-    if ceiling is not None:
+    if ceiling is not None and (win is None or not region):
         # The original English fitted inside its bubble, so the block's own box
-        # is a ceiling the Arabic may not cross even where the paper cannot be
-        # found (a bubble on a white panel). A small tolerance, no more: the
-        # point is that a three-line Arabic cannot grow past the English it
-        # replaces.
+        # is a ceiling the Arabic may not cross where the paper cannot be found
+        # (a bubble on a white panel) or no bubble was detected at all. Inside a
+        # detected bubble the paper itself is the boundary, and the ceiling is
+        # what kept a one-line English box a one-line Arabic box in the corner
+        # of a bubble with room for more (chapter 24 page 2).
         cx0, cy0, cx1, cy1 = (int(v) for v in ceiling)
         gx = int(0.08 * max(1, cx1 - cx0)) + 2
         gy = int(0.08 * max(1, cy1 - cy0)) + 2
@@ -469,6 +551,18 @@ def draw_arabic(
                 win = (ox, oy, m & mask)
     if win is not None:
         ox, oy, m = win
+        lim = None
+        if region:
+            lim = (int(region[0]) + 4, int(region[1]) + 4,
+                   int(region[2]) - 4, int(region[3]) - 4)
+        grown = _safe_rect(win, (x0, y0, x1, y1), lim)
+        if grown != (x0, y0, x1, y1):
+            log.info("p%d: box grown to the bubble paper %s -> %s for %r",
+                     number, (x0, y0, x1, y1), grown, text[:30])
+            x0, y0, x1, y1 = grown
+            box = grown
+            box_w, box_h = x1 - x0, y1 - y0
+            fitted = fit(draw, text, font_path, box_w, box_h, min_size=5) or fitted
         ys, xs = np.nonzero(m)
         if xs.size:
             px0, py0 = ox + int(xs.min()), oy + int(ys.min())
@@ -503,6 +597,15 @@ def draw_arabic(
             log.warning("p%d: still %.0f%% outside at the smallest size that fits: %r",
                         number, spill * 100, text[:40])
     font, lines, need_h = fitted
+    # A translation that only fits at a few pixels replaces readable English
+    # with an unreadable smear. The English it replaces is the measure: below
+    # 70% of its letter height the line is left as drawn and named in the log.
+    en_h = _ink_height(orig_arr, ceiling) if (orig_arr is not None and ceiling) else 0
+    floor = max(8, int(0.7 * en_h)) if en_h >= 12 else 0
+    if floor and font.size < floor:
+        log.warning("p%d: arabic would be %d px against %d px english, left as drawn: %r",
+                    number, font.size, en_h, text[:40])
+        return False
     y = y0 + max(0, (box_h - need_h) // 2)
     for line in lines:
         draw.text(

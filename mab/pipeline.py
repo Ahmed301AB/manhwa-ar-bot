@@ -1600,7 +1600,14 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # paper and survives any stroke cover. It sits around the strokes, so it goes
     # with them.
     halo = ndimage.binary_dilation(keep, iterations=2) & (crop > colour[0] + 1)
-    erase = ndimage.binary_dilation(keep, iterations=1) | halo
+    # the strokes are anti-aliased and JPEG-ed, so a grey ring of 140 to paper
+    # sits just outside them: too light to count as ink, too dark to count as
+    # the halo, and it survived the erase as a faint ghost of the English under
+    # the Arabic ("هل جئت لرؤية طبيب؟" on chapter 24 page 2). Two pixels out
+    # from a stroke and no further, so the bubble's own ring and the drawing keep
+    # their distance: `keep` is already held 4 px inside the bubble.
+    ring = ndimage.binary_dilation(keep, iterations=2) & (crop < colour[0] - 6)
+    erase = ndimage.binary_dilation(keep, iterations=1) | halo | ring
     patch = np.array(img.crop((x0, y0, x1, y1)))
     patch[erase] = colour
     out = img.copy()
