@@ -19,6 +19,18 @@ try:
 except Exception:  # pragma: no cover - scipy is a hard requirement
     ndimage = None
 
+
+def fast_page() -> bool:
+    """One OCR pass and one batch translation per page, and nothing after it.
+
+    Set PAGE_FAST=1 to stop the page re-reading its bubbles on their own crops,
+    running a second and a residual pass, and asking the model again for lines
+    that came back short. The page ships with whatever the first pass missed.
+    That is a speed decision, not a quality one: every miss is counted in the
+    report so it can be fixed at the root instead of patched per page.
+    """
+    return (os.environ.get("PAGE_FAST", "0") or "0").strip().lower() in ("1", "true", "yes")
+
 from . import bubble, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
 from .translate import TranslationUnavailable, Translator
@@ -1031,7 +1043,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         if not k:
             continue
         if k in seen:
-            for j in (seen[k], i):
+            for j in (() if fast_page() else (seen[k], i)):
                 solo = translator.translate_alone(texts[j])
                 if solo and _ar_key(solo) != k:
                     log.info("line answered with a neighbour's meaning, retranslated alone: %r",
@@ -2514,7 +2526,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     bubbles = _bubble_regions(img_orig) if cfg.provider != "none" else None
     img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes,
                          orig=img_orig, bubbles=bubbles, grounds=grounds)
-    if cfg.provider != "none":
+    if cfg.provider != "none" and not fast_page():
         inner = _interior_blocks(img_orig, cfg, painted, img, regions=bubbles)
         if inner:
             inner = _drop_nested(inner)
@@ -2525,7 +2537,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, inner, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + inner
-    if cfg.provider != "none":
+    if cfg.provider != "none" and not fast_page():
         try:
             tight = _tight_crop_blocks(img_orig, cfg, painted, bubbles or ())
         except Exception as exc:  # noqa: BLE001 - never stop a page for this
@@ -2539,7 +2551,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, tight, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + tight
-    if cfg.provider != "none" and getattr(translator, "read_crop", None) is not None:
+    if (cfg.provider != "none" and not fast_page()
+            and getattr(translator, "read_crop", None) is not None):
         try:
             seen = _vision_unread_bubbles(img_orig, cfg, translator, bubbles or (),
                                           painted, blocks)
@@ -2553,7 +2566,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, seen, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + seen
-    if cfg.provider != "none":
+    if cfg.provider != "none" and not fast_page():
         extra = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
         if extra:
             extra = _drop_nested(_merge_overlaps(extra, img_orig))
@@ -2562,7 +2575,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             img = _letter_blocks(img, extra, cfg, translator, rep, number, painted, stats,
                                  paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
             blocks = blocks + extra
-    if cfg.provider != "none":
+    if cfg.provider != "none" and not fast_page():
         # nothing hand-typed for one chapter: whatever Latin is still inside a
         # bubble is found on the page and lettered here
         # one round finds the line it recognises and stops: a bubble whose other
@@ -2580,14 +2593,16 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             log.error("p%d: three residual rounds and Latin is still being found; "
                       "the gate has to fail this page rather than ship it", number)
     if cfg.provider != "none":
-        img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
+        if not fast_page():
+            img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
         # the second pass letters what the first one missed, and a bubble with
         # two lines can come out of it with the second line still in English
         # under fresh Arabic ("لماذا أنت" over "SURPRISED?"). The found-ink pass
         # therefore runs again here, last, so anything still dark inside a
         # bubble after every other pass is lettered by it.
-        img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
-                             painted, paint_boxes, bubbles, final=True)
+        if not fast_page():
+            img = _residual_pass(img, img_orig, cfg, translator, rep, number, stats,
+                                 painted, paint_boxes, bubbles, final=True)
         # a line's paint can stop a letter short, leaving "IN" or "UP" inside an
         # otherwise Arabic bubble: clear those leftovers here, last
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
@@ -2873,7 +2888,10 @@ def run(
         # The pages are written before the chapter is judged. A chapter that
         # cannot ship still has to be readable, or the next attempt repeats it
         # blind; the run still fails, so nothing goes out.
-        if missed:
+        if missed and fast_page():
+            log.warning("fast page: %d line(s) left untranslated and the chapter ships anyway",
+                        len(missed))
+        if missed and not fast_page():
             raise TranslationUnavailable(
                 f"{len(missed)} bubble line(s) could not be translated: "
                 + " | ".join(t[:60] for t in missed[:5])

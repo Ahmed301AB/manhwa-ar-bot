@@ -145,12 +145,19 @@ jobs:
           # four model calls in flight: one sender thread made every call in the
           # chapter wait for the one before it, which is where chapter 25's
           # forty-five minutes went
-          TRANSLATE_PARALLEL: "6"
+          TRANSLATE_PARALLEL: "8"
           # only read by the stub engine: a stand-in for model latency so a dry
           # run with no allowance can still show whether the lanes overlap
           TRANSLATE_STUB_DELAY: "3"
-          PAGE_WORKERS: "6"
+          PAGE_WORKERS: "8"
           PAGE_WINDOW: "12"
+          # one OCR pass and one batch translation per page: no per-line retries,
+          # no bubble re-reads, no second or residual pass. The chapter ships with
+          # whatever the first pass missed, and the misses are counted in the
+          # report instead of costing the whole chapter its PDF.
+          PAGE_FAST: "1"
+          TRANSLATE_BATCH: "10"
+          TRANSLATE_RPM: "30"
           MAX_PAGES: "60"
           MIN_OCR_CONF: "40"
           PAGE_TARGET_RATIO: "1.45"

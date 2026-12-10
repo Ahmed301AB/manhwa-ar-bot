@@ -126,6 +126,20 @@ def _notify_done(text: str) -> None:
         log.warning("notify failed: %s", exc)
 
 
+def _problem_ar(exc: BaseException) -> str:
+    """The failure in one plain-Arabic line, naming what is missing."""
+    text = str(exc)
+    m = re.search(r"(\d+) bubble line", text)
+    if m:
+        return (f"فيه {m.group(1)} سطر ما اترجموش وفضلوا إنجليزي. "
+                "باقي الصفحات مترجمة عادي.")
+    if "no usable page images" in text:
+        return "مقدرتش أنزل صفحات الفصل من الموقع."
+    if "Time" in text or "timeout" in text.lower():
+        return "الوقت خلص قبل ما الفصل يخلص."
+    return "حصلت مشكلة وأنا بترجم، فالملف اللي جاي فيه الصفحات اللي خلصت بس."
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = Config.load()
@@ -210,10 +224,35 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - the user hears about it, never silence
         log.exception("job failed")
         _summary(f"### chapter failed after {time.time() - started:.1f}s\n\n```\n{exc}\n```")
-        chat.edit(
-            "❌ الفصل وقف قبل ما يخلص:\n<code>" + html.escape(str(exc))[:800] + "</code>\n\n"
-            "لو الموقع رافض يفتح من السيرفر، ابعتلي صور صفحات الشابتر وأنا هترجمها."
-        )
+        # Whatever was lettered is already on disk: the pipeline writes its PDF
+        # before it judges the chapter. A hard stop with nothing delivered is
+        # worse than a chapter that comes out with holes in it, so the file goes
+        # out with a plain-Arabic note saying what is missing.
+        problem = _problem_ar(exc)
+        sent = False
+        try:
+            made = sorted((q for q in Path(cfg.workdir).glob("*.pdf") if q.stat().st_size > 0),
+                          key=lambda q: q.stat().st_mtime, reverse=True)
+            if made:
+                final = Path(cfg.workdir) / ("ناقص_" + made[0].name)
+                if final != made[0]:
+                    made[0].rename(final)
+                caption = (
+                    "⚠️ الفصل نزل ناقص\n"
+                    f"{problem}\n"
+                    f"الملف اللي جاي فيه الصفحات اللي خلصت — {int(time.time() - started)} ثانية."
+                )
+                chat.document(final, caption)
+                chat.edit(caption)
+                sent = True
+                log.info("sent the partial pdf: %s", final)
+        except Exception:  # noqa: BLE001 - never lose the message because of the file
+            log.exception("sending the partial pdf failed")
+        if not sent:
+            chat.edit(
+                "❌ " + problem + "\n<code>" + html.escape(str(exc))[:600] + "</code>\n\n"
+                "ابعتلي صور صفحات الشابتر وأنا هترجمها."
+            )
         return 1
 
 

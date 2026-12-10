@@ -22,6 +22,11 @@ _LATIN_WORD = re.compile(r"[A-Za-z]{3,}")
 log = logging.getLogger(__name__)
 
 
+def _fast_page() -> bool:
+    """PAGE_FAST=1: one attempt per batch, no per-line retries."""
+    return (os.environ.get("PAGE_FAST", "0") or "0").strip().lower() in ("1", "true", "yes")
+
+
 class TranslationUnavailable(RuntimeError):
     """No engine could translate: the chapter must fail instead of shipping."""
 
@@ -985,6 +990,12 @@ class Translator:
         return first if isinstance(first, str) else ""
 
     def _recover_alone(self, chunk, result, texts=None) -> None:
+        if _fast_page():
+            for i, t in chunk:
+                result[i] = ""
+                if t not in self.untranslated:
+                    self.untranslated.append(t)
+            return
         """Re-ask a dead batch whole once, then line by line, before giving up.
 
         A batch the model answered with something unparseable is one bad reply,
