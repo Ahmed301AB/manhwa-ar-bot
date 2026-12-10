@@ -2037,11 +2037,15 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # ("USED OWN ON" on page 2, "WHERE IS SHE?" on page 1). Take it too: only
     # within two pixels of a letter, only pixels brighter than the paper under
     # them, and only on a light ground.
+    # The paper beside the letters, measured with the letters and their two
+    # pixel rim left out, so the halo cannot vote for itself.
+    _ring = ndimage.binary_dilation(keep, iterations=2)
+    _paper_lvl = float(np.median(crop[~_ring])) if (~_ring).any() else float(np.median(crop))
     halo = ndimage.binary_dilation(core, iterations=2) & ~core & ~edge
     if dark_ground:
-        halo &= (crop < _p0 - 12)
+        halo &= (crop < _paper_lvl - 12)
     else:
-        halo &= (crop > _p0 + 12)
+        halo &= (crop > _paper_lvl + 12)
     erase = core | edge | halo
     # the fill is the local paper, per pixel, so a gradient or a shaded panel is
     # filled with its own paper and not with a flat colour picked once
@@ -2056,6 +2060,13 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # stays flat
     paper_g = ndimage.median_filter(
         np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
+    # the fill may not be brighter than the paper beside the letters: the white
+    # halo was voting for itself through the 15 px window and the fill followed
+    # it, which is how a white ghost outlived its letters
+    if not dark_ground:
+        paper_g = np.minimum(paper_g, np.int16(round(_paper_lvl)))
+    else:
+        paper_g = np.maximum(paper_g, np.int16(round(_paper_lvl)))
     paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / flat_g), 0, 255)
     patch = crop_rgb.copy()
     patch[erase] = paper_map[erase].astype(np.uint8)
