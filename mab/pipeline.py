@@ -1908,8 +1908,16 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
         return None
     W, H = img.size
     x0, y0, x1, y1 = (int(v) for v in box)
-    x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
-    x1, y1 = min(W, x1 + pad), min(H, y1 + pad)
+    # An OCR box clips the ends of its own line. Page 2's top balloon kept
+    # "USED", "OWN" and "ON" at full size, stacked at the right edge, because
+    # they sat past the right side of the box: the erase, the paint and the gate
+    # all stopped there and none of them could see the words. Widen the crop by
+    # a quarter of the block's own height on each side, so a clipped line end is
+    # inside it, and let the letter-shape tests decide what is lettering.
+    pad_x = max(int(pad), min(80, (y1 - y0) // 4))
+    pad_y = max(int(pad), min(24, (y1 - y0) // 16))
+    x0, y0 = max(0, x0 - pad_x), max(0, y0 - pad_y)
+    x1, y1 = min(W, x1 + pad_x), min(H, y1 + pad_y)
     if x1 - x0 < 8 or y1 - y0 < 8:
         return None
     crop_rgb = np.asarray(img.crop((x0, y0, x1, y1)))
