@@ -1923,8 +1923,17 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # colour. The crude pass below is relative to the crop's own median, which is
     # the paper on any bubble that holds a line of text; those pixels are
     # replaced by that paper, and the window is measured again.
-    crude = (crop > ground + 40) if dark_ground else (crop < ground - 40)
-    base = np.where(crude, np.int16(ground), crop).astype(np.int16)
+    # The crude pass has to be local too. It used the crop's median as the
+    # paper, and on a balloon laid over a dark shoulder that median is the
+    # drawing, not the paper: the strokes were never marked crude, so the 15 px
+    # window sat inside a stroke, took the stroke's own grey for the paper, and
+    # the ink test then found nothing to erase. Page 2 kept "USED", "OWN" and
+    # "ON" at full size with the Arabic drawn around them, and the gate called
+    # it 1% because the same test counted them.
+    _p0 = ndimage.percentile_filter(
+        crop.astype(np.int16), 20 if dark_ground else 80, size=31)
+    crude = (crop > _p0 + 40) if dark_ground else (crop < _p0 - 40)
+    base = np.where(crude, _p0, crop).astype(np.int16)
     local = ndimage.median_filter(base, size=15).astype(np.int16)
     if dark_ground:
         ink = (crop > local + 40) & (crop > 60)
@@ -2009,9 +2018,9 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     # them, and only on a light ground.
     halo = ndimage.binary_dilation(core, iterations=2) & ~core & ~edge
     if dark_ground:
-        halo &= (crop < local - 12)
+        halo &= (crop < _p0 - 12)
     else:
-        halo &= (crop > local + 12)
+        halo &= (crop > _p0 + 12)
     erase = core | edge | halo
     # the fill is the local paper, per pixel, so a gradient or a shaded panel is
     # filled with its own paper and not with a flat colour picked once
