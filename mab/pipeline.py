@@ -1157,7 +1157,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 log.info("too small to hold a line, left as drawn: %r", (b.text or "")[:40])
                 continue
             if (not _plausible_english(b.text)
-                    and not getattr(b, "from_bubble_crop", False)):
+                    and not getattr(b, "from_bubble_crop", False)
+                    and not _short_bubble_line(b.text, b.box, bubbles, orig)):
                 rep.skipped_sfx += 1
                 log.info("no english word in it, left as drawn: %r", (b.text or "")[:40])
                 continue
@@ -1702,6 +1703,31 @@ def _plausible_english(text: str) -> bool:
         return key1 in _SHORT_LINES or key1 in _INTERJECTIONS or key1 in _ONE_WORD_LINES
     key = re.sub(r"[^a-z]", "", t.lower())
     return key in _SHORT_LINES or key in _INTERJECTIONS
+
+
+def _short_bubble_line(text, box, bubbles, orig) -> bool:
+    """True when a short read sits in a detected bubble, so it is a spoken line.
+
+    "HM?" came back as "HM2" and the plausibility test refused it for having no
+    word in it, so the bubble shipped in English. The test exists to keep OCR
+    noise off the open page, where hatching and folds answer as scraps; a scrap
+    read inside a bubble outline that the detector found is a person saying
+    something short. Two to six letters, at most two tokens, nothing longer:
+    enough to let "HM?", "EH?", "OI!!" through and far too little to let a
+    shading read ("aA i a a a 1 aan") through.
+    """
+    t = (text or "").strip()
+    if not t or not bubbles or orig is None:
+        return False
+    letters = re.sub(r"[^A-Za-z]", "", t)
+    if not 2 <= len(letters) <= 6:
+        return False
+    if len(re.findall(r"[A-Za-z]+", t)) > 2:
+        return False
+    try:
+        return _inside_bubble(orig, box, bubbles)
+    except Exception:  # noqa: BLE001 - never let this stop a page
+        return False
 
 
 def _is_lettering(orig: Image.Image, box) -> bool:
