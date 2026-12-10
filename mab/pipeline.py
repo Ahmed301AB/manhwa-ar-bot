@@ -3340,6 +3340,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # decides: a painted box that held ink and is blank now gets its
         # original pixels back, English and all.
         try:
+            log.info("p%d: blank check over %d painted box(es)", number, len(paint_boxes or ()))
             _blank = _blank_boxes(img_orig, img, paint_boxes or ())
         except Exception as exc:  # noqa: BLE001 - never stop a page for this
             log.warning("p%d: the blank-bubble check failed: %s", number, exc)
