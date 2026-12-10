@@ -1606,13 +1606,16 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             _ratio = (_left / float(_was)) if _was >= 60 else 0.0
             log.info("p%d: erase left %d of %d px of ink in the box at %s (%.0f%%)",
                      number, _left, _was, blk.box, 100 * _ratio)
-            for _db in _debug_boxes():
-                if (abs(_db[0] - blk.x0) <= 6 and abs(_db[1] - blk.y0) <= 6
-                        and abs(_db[2] - blk.x1) <= 6 and abs(_db[3] - blk.y1) <= 6):
-                    log.warning("p%d: DEBUG box %s, source ink:\n%s", number, blk.box,
-                                _ascii_map(_gray(orig), blk.box))
-                    log.warning("p%d: DEBUG box %s, ink now:\n%s", number, blk.box,
-                                _ascii_map(np.asarray(img.convert("L")).astype(np.int16), blk.box))
+            # a box the erase did not clear is dumped as two grids, the ink it
+            # started with and the ink left, so the mask and the glyphs it was
+            # supposed to remove can be read side by side in the log
+            _dbg = getattr(rep, "dbg_dumps", 0)
+            if _ratio >= 0.26 and _dbg < 3:
+                rep.dbg_dumps = _dbg + 1
+                log.warning("p%d: DEBUG box %s (%.0f%%), source ink:\n%s", number, blk.box,
+                            100 * _ratio, _ascii_map(_gray(orig), blk.box))
+                log.warning("p%d: DEBUG box %s, ink now:\n%s", number, blk.box,
+                            _ascii_map(np.asarray(img.convert("L")).astype(np.int16), blk.box))
             if _ratio >= ERASE_KEEP:
                 # one dirty line is enough: the whole balloon keeps its English.
                 # Deciding per line left p2's bubble with three lines taken back
