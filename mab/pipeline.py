@@ -817,7 +817,7 @@ def _stray_digit(arabic: str, english: str) -> bool:
     return bool(digits(arabic) - digits(english))
 
 
-def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.Image":
+def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -> "Image.Image":
     """Cover English left inside a bubble that was already lettered.
 
     On page 28 of chapter 25 a line was read as the fragment "JIVE a", so the
@@ -827,6 +827,12 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
     covered: the Arabic is dark now and light in the source, so it is never
     touched, and a stroke that runs out of the bubble (its outline) is left
     standing because it touches the crop's edge.
+
+    Only the boxes the Arabic was actually drawn in are protected from the
+    dark pass, not every paint box. A bubble that held two OCR blocks had its
+    interior paint skip the other block's box, so "JUST WAIT" survived above
+    the Arabic on chapter 25 page 4 and could not be covered here because the
+    bubble's paint box covered the whole bubble.
     """
     from scipy import ndimage
 
@@ -858,12 +864,13 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep) -> "Image.I
         # on chapter 25 page 29), so the margin has to be one level: a wider
         # margin can never be met on a light bubble and the ghost survives.
         bright = cur > (_paper + 1)
-        # never touch dark ink inside a box that was painted for a line: the
-        # Arabic is drawn there, and covering it left holes in the lettering.
-        # The bright half of the mask is kept inside those boxes on purpose:
-        # the Arabic is dark, so the only bright thing in a painted box is the
-        # old white outline, which is the ghost (chapter 25 page 29).
-        for (qx0, qy0, qx1, qy1) in paint_boxes:
+        # never touch dark ink inside a box the Arabic was drawn in: covering
+        # it left holes in the lettering. The bright half of the mask is kept
+        # inside every paint box on purpose: the Arabic is dark, so the only
+        # bright thing in a painted box is the old white outline, which is the
+        # ghost (chapter 25 page 29).
+        for (qx0, qy0, qx1, qy1) in (drawn or ()):
+            qx0, qy0, qx1, qy1 = qx0 - 6, qy0 - 6, qx1 + 6, qy1 + 6
             ix0, iy0 = max(0, qx0 - x0), max(0, qy0 - y0)
             ix1, iy1 = min(x1 - x0, qx1 - x0), min(y1 - y0, qy1 - y0)
             if ix1 > ix0 and iy1 > iy0:
@@ -2798,7 +2805,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # otherwise Arabic bubble: clear those leftovers here, last
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
         try:
-            img = _leftover_ink_pass(img, img_orig, bubbles or (), paint_boxes, number, rep)
+            img = _leftover_ink_pass(img, img_orig, bubbles or (), paint_boxes, number, rep,
+                                    drawn=painted)
         except Exception as exc:  # noqa: BLE001 - never stop a page for this
             log.warning("p%d: the leftover-ink sweep failed: %s", number, exc)
         # the art check runs after every change to the page: ink that went away
