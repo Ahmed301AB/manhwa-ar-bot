@@ -849,7 +849,16 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
     o = np.asarray(orig.convert("L")).astype(np.int16)
     H, W = a.shape
     out = img.copy()
-    for (bx0, by0, bx1, by1) in regions:
+    # Every paint box is swept in its own right. This loop used to run on the
+    # detected bubbles alone and skip any that touched no paint box, so when the
+    # detector missed a bubble the English inside it was never swept: page 8 of
+    # chapter 24 kept "70 ... SED WN" beside the Arabic in a spiky bubble the
+    # detector never found.
+    sweep = list(regions)
+    for _p in paint_boxes:
+        if not any(_boxes_touch(_p, _q) for _q in regions):
+            sweep.append(_p)
+    for (bx0, by0, bx1, by1) in sweep:
         if not any(_boxes_touch((bx0, by0, bx1, by1), q) for q in paint_boxes):
             continue
         x0, y0 = max(0, bx0), max(0, by0)
