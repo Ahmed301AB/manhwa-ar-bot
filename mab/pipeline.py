@@ -1156,7 +1156,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (b.text or "")[:40])
                 continue
-            if _numeric_noise(b.text):
+            if (_numeric_noise(b.text)
+                    and not _short_bubble_line(b.text, b.box, bubbles, orig)):
+                # "HM2" is two letters and a digit, so the number rule would take
+                # it, but it is a person saying "HM?" inside a bubble: a short
+                # read in a detected bubble wins over the number rule.
                 rep.skipped_sfx += 1
                 log.info("a number, not a line, left as drawn: %r", (b.text or "")[:40])
                 continue
@@ -1271,7 +1275,9 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 rep.skipped_sfx += 1
                 log.info("too small to hold a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
-            if not force and _numeric_noise(blk.text):
+            if (not force and _numeric_noise(blk.text)
+                    and not (ground == "light" and _short_read(blk.text))
+                    and not _short_bubble_line(blk.text, blk.box, bubbles, orig)):
                 rep.skipped_sfx += 1
                 log.info("a number, not a line, left as drawn: %r", (blk.text or "")[:40])
                 continue
@@ -1398,8 +1404,12 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         _erased = False
         if orig is not None and cfg.provider != "none" and in_bubble and bubbles:
             # letter by letter, nothing painted: this is what the rectangle wipe
-            # left as grey ghosts and pale boxes
-            covered = _erase_letters(img, orig, blk.box, regions=bubbles)
+            # left as grey ghosts and pale boxes. The whole bubble is walked, not
+            # just the line's own box: the tail of the line under the OCR box, a
+            # number at the top of the bubble and a fragment beside it are the
+            # same English and have to go with it.
+            _ebox = _bubble_region_for(blk.box, bubbles) or blk.box
+            covered = _erase_letters(img, orig, _ebox, regions=bubbles, avoid=painted)
             if covered is not None:
                 _erased = True
                 log.info("p%d: erased the letters, no rectangle painted", number)
@@ -1507,7 +1517,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
 
 
 
-def _erase_letters(img, orig, box, regions=(), inset=4, pad=8):
+def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
     """Erase the lettering in `box` letter by letter, and paint nothing else.
 
     The old wipe painted a rectangle and then put the drawing back, which left a
@@ -1562,6 +1572,13 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8):
         keep[sl] |= comp
     if int(keep.sum()) < 12:
         return None
+    # never erase inside a box Arabic was already drawn in: that is our own
+    # lettering, not the English we came to remove
+    for (ax0, ay0, ax1, ay1) in avoid or ():
+        ix0, iy0 = max(0, int(ax0) - x0), max(0, int(ay0) - y0)
+        ix1, iy1 = min(bw, int(ax1) - x0), min(bh, int(ay1) - y0)
+        if ix1 > ix0 and iy1 > iy0:
+            keep[iy0:iy1, ix0:ix1] = False
     # never take the bubble's own outline with a letter that touches it
     for (rx0, ry0, rx1, ry1) in regions:
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
