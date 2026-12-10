@@ -1344,9 +1344,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # SED WN" at the top of a bubble) survived the line-by-line cover and
         # ended up next to the Arabic. Growing the block to its bubble first
         # means the cover and the Arabic both use the bubble's own area.
+        _inner = None
         if cfg.provider != "none" and bubbles:
             _reg = _bubble_region_for(blk.box, bubbles)
             if _reg is not None:
+                _inner = _reg
                 _rx0, _ry0, _rx1, _ry1 = _reg
                 _own = max(1, (blk.x1 - blk.x0) * (blk.y1 - blk.y0))
                 if (_rx1 - _rx0) * (_ry1 - _ry0) <= 6 * _own:
@@ -1396,7 +1398,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # trousers on chapter 25 page 8, the top-left arc of a bubble that
             # sits on a white panel. Ink that runs out of the box is the art,
             # never the English line, so it goes back before the Arabic is drawn.
-            kept = _keep_art_ink(img, orig, paint, blk.box)
+            kept = _keep_art_ink(img, orig, paint, blk.box, inner=_inner)
             if kept:
                 log.info("p%d: put back %d px of drawing the paint box cut", number, kept)
         # the report has to say, page by page, whether anything was painted from a
@@ -1445,7 +1447,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
 
 
 
-def _keep_art_ink(img, orig, paint, text_box, dark=150, pad=12):
+def _keep_art_ink(img, orig, paint, text_box, dark=150, pad=12, inner=None):
     """Put back the drawing a rectangular paint box cut away.
 
     The paint box is a rectangle; the art under it is not. A box laid over a
@@ -1485,6 +1487,17 @@ def _keep_art_ink(img, orig, paint, text_box, dark=150, pad=12):
     ix1, iy1 = min(wx1 - wx0, tx1 + 2 - wx0), min(wy1 - wy0, ty1 + 2 - wy0)
     if ix1 > ix0 and iy1 > iy0:
         keep[iy0:iy1, ix0:ix1] = False
+    # A bubble's own paper is being lettered: nothing inside it is drawing. When
+    # this put ink back inside the bubble it pasted the English line back on top
+    # of its Arabic ("p4: put back 24697 px of drawing the paint box cut" was
+    # the "JUST WAIT" line returning). Only the outline, which sits on the
+    # bubble's edge, is the artist's.
+    if inner is not None:
+        bx0, by0, bx1, by1 = [int(v) for v in inner]
+        jx0, jy0 = max(0, bx0 + 5 - wx0), max(0, by0 + 5 - wy0)
+        jx1, jy1 = min(wx1 - wx0, bx1 - 5 - wx0), min(wy1 - wy0, by1 - 5 - wy0)
+        if jx1 > jx0 and jy1 > jy0:
+            keep[jy0:jy1, jx0:jx1] = False
     # only the part the paint box actually took
     box = np.zeros_like(keep)
     box[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0] = True
