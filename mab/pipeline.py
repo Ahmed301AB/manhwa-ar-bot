@@ -48,18 +48,32 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
     verify, retry = _OneShot(f"p{number} verify"), _OneShot(f"p{number} retry")
     if not verify.take():
         return img, blocks
+    # Read the page as it is now, not the source: a bubble that got Arabic drawn
+    # on top of its English looks lettered to the ink detector on the source, so
+    # the only way to catch it is to OCR what was actually rendered. Latin words
+    # still on the page, inside a bubble, are the miss.
     try:
-        missing = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
+        seen = ocr.find_blocks(img, cfg)
     except Exception as exc:  # noqa: BLE001 - never stop a page for this
-        log.warning("p%d: the verification pass failed: %s", number, exc)
-        missing = []
+        log.warning("p%d: the rendered-page read failed: %s", number, exc)
+        seen = []
+    missing = []
+    for b in seen or ():
+        words = re.findall(r"[A-Za-z]{3,}", b.text or "")
+        if len(words) < 2:
+            continue
+        if bubbles and not _inside_bubble(img_orig, b.box, bubbles):
+            continue
+        missing.append(b)
     if missing:
         missing = _drop_nested(_merge_overlaps(missing, img_orig))
-    log.info("fast page %d: verification pass found %d line(s) still in latin",
-             number, len(missing))
+    log.info("fast page %d: verification pass read the rendered page and found "
+             "%d bubble(s) still in latin", number, len(missing))
     if missing and retry.take():
         rep.blocks += len(missing)
-        img = _letter_blocks(img, missing, cfg, translator, rep, number, painted, stats,
+        # a fresh painted list: these boxes are already lettered by definition,
+        # and the cover has to be allowed to repaint them
+        img = _letter_blocks(img, missing, cfg, translator, rep, number, [], stats,
                              paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
         blocks = blocks + missing
     log.info("fast page %d: one verify, one retry, %d line(s) left in the report",
@@ -1253,6 +1267,21 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             rep.skipped_no_bubble += 1
             log.info("too small to letter legibly, left as drawn: %r", (blk.text or "")[:40])
             continue
+        # The wipe covers the whole bubble, not just the line the OCR read: a
+        # fragment of the original that sat outside the block's own box ("W 70
+        # SED WN" at the top of a bubble) survived the line-by-line cover and
+        # ended up next to the Arabic. Growing the block to its bubble first
+        # means the cover and the Arabic both use the bubble's own area.
+        if cfg.provider != "none" and bubbles:
+            _reg = _bubble_region_for(blk.box, bubbles)
+            if _reg is not None:
+                _rx0, _ry0, _rx1, _ry1 = _reg
+                _own = max(1, (blk.x1 - blk.x0) * (blk.y1 - blk.y0))
+                if (_rx1 - _rx0) * (_ry1 - _ry0) <= 6 * _own:
+                    blk.x0, blk.y0 = min(blk.x0, _rx0 + 4), min(blk.y0, _ry0 + 4)
+                    blk.x1, blk.y1 = max(blk.x1, _rx1 - 4), max(blk.y1, _ry1 - 4)
+                    log.info("p%d: block grown to its bubble %s for the wipe",
+                             number, (blk.x0, blk.y0, blk.x1, blk.y1))
         covered = None
         if orig is not None:
             # The whole bubble first: its interior painted solid in its own paper
@@ -1955,6 +1984,22 @@ def _overlaps_bubble(box, regions, frac: float = 0.25) -> bool:
         if ix * iy >= frac * bw * bh:
             return True
     return False
+
+
+def _bubble_region_for(box, regions):
+    """The smallest bubble region that holds this block, or None."""
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    best = None
+    for r in regions or ():
+        try:
+            rx0, ry0, rx1, ry1 = int(r[0]), int(r[1]), int(r[2]), int(r[3])
+        except Exception:  # noqa: BLE001 - a region we cannot read is not a region
+            continue
+        if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+            if best is None or (rx1 - rx0) * (ry1 - ry0) < (best[2] - best[0]) * (best[3] - best[1]):
+                best = (rx0, ry0, rx1, ry1)
+    return best
 
 
 def _inside_bubble(orig, box, regions, inset: int = 4) -> bool:
