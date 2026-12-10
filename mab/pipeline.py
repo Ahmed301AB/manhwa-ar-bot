@@ -849,7 +849,29 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
     o = np.asarray(orig.convert("L")).astype(np.int16)
     H, W = a.shape
     out = img.copy()
-    for (bx0, by0, bx1, by1) in regions:
+    # Every paint box is swept in its own right, but only when it sits on the
+    # bubble's paper. This loop used to run on the detected bubbles alone and
+    # skip any that touched no paint box, so when the detector missed a bubble
+    # the English inside it was never swept: page 8 of chapter 24 kept
+    # "70 ... SED WN" beside the Arabic. Sweeping every box on its own then
+    # painted a grey blotch across a woman's face on page 2 of the same chapter,
+    # so a box that is not mostly paper is left alone: a face, a jacket or any
+    # other large art region is not lettering ground, and no ghost inside it is
+    # worth a blotch. No fix may damage art.
+    sweep = list(regions)
+    for _p in paint_boxes:
+        if any(_boxes_touch(_p, _q) for _q in regions):
+            continue
+        _px0, _py0 = max(0, int(_p[0])), max(0, int(_p[1]))
+        _px1, _py1 = min(W, int(_p[2])), min(H, int(_p[3]))
+        if _px1 - _px0 < 8 or _py1 - _py0 < 8:
+            continue
+        _paper_frac = float((o[_py0:_py1, _px0:_px1] > 200).mean())
+        if _paper_frac < 0.5:
+            log.info("p%d: box over art, not swept (paper %.2f)", number, _paper_frac)
+            continue
+        sweep.append(_p)
+    for (bx0, by0, bx1, by1) in sweep:
         if not any(_boxes_touch((bx0, by0, bx1, by1), q) for q in paint_boxes):
             continue
         x0, y0 = max(0, bx0), max(0, by0)
