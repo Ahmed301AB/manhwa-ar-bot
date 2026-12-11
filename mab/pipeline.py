@@ -1217,6 +1217,21 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
     return img
 
 
+# TRIED AND REJECTED, do not reopen without new evidence: letting the residue
+# pass erase a mark that is "too big" to be a letter, on the grounds that bold
+# display lettering joins into one mass, so that balloons like chapter 38 page 3's
+# "SCATTER AND SEARCH THE HOSPITAL." stop staying English. Three attempts:
+#   1. no ceiling at all - erased a 330x483 px mark and painted a white block
+#      across a hand and a character's hair on chapter 38 page 2. Art damaged.
+#   2. ceiling of three line heights plus four fifths of the ring on paper -
+#      no damage, but the same page pair went from 5 lines English to 8 and the
+#      SCATTER balloon was still refused ("3 marks, 3 too big, 0 erased"), because
+#      its marks are taller than the ceiling that keeps the drawing safe.
+#   3. that is the trade: the ceiling that makes it safe makes it useless here.
+# A balloon left in English is a blemish; a white block over the drawing is
+# damage. Leave joined bold lettering in English and move on.
+
+
 def _residue_pass(img, orig, region, number):
     """Erase the last of the English a letter erase left inside one line's box.
 
