@@ -36,6 +36,9 @@ class Provider:
     batch: int = 40               # most lines one request may carry
     max_tokens: int = 4096        # output cap sent with each request, 0 to omit
     timeout: float = 60.0         # read timeout for one request, in seconds
+    json_mode: bool = False       # the service can be held to a JSON object
+    temperature: float = 0.35
+    timeouts_before_retire: int = 3   # consecutive read timeouts that retire a pool
     headers: dict = field(default_factory=dict)
 
     @property
@@ -65,6 +68,13 @@ PROVIDERS: dict[str, Provider] = {
         model=_env("GEMINI_MODEL", "gemini-flash-lite-latest"),
         key_env="GEMINI_API_KEY",
         rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+        # ten to twenty lines per request once the reply is held to JSON; the
+        # 503s are a busy model, not a big request, and the backoff handles them
+        batch=15,
+        json_mode=True,
+        # a 503 from a busy model came back inside a couple of seconds; 30 is a
+        # hung call, and 120 was three of them spent on one batch
+        timeout=30.0,
     ),
     "cloudflare": Provider(
         name="cloudflare",
@@ -75,6 +85,9 @@ PROVIDERS: dict[str, Provider] = {
         ),
         model=_env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it"),
         key_env="TRANSLATE_API_KEY",
+        json_mode=True,
+        temperature=0.3,
+        timeouts_before_retire=2,
         # Cloudflare allows 300 text-generation requests a minute for this model,
         # so the 12 we used to send was our own brake, not theirs. 60 still sits
         # five times inside their ceiling and no longer costs a chapter anything.
@@ -104,6 +117,9 @@ PROVIDERS: dict[str, Provider] = {
         # and a smaller request instead of being retired for the chapter
         batch=6,
         max_tokens=8192,
+        json_mode=True,
+        temperature=0.3,
+        timeouts_before_retire=2,
         timeout=float(_env("CLOUDFLARE2_TIMEOUT", "150") or 150),
     ),
   "groq": Provider(
@@ -113,8 +129,14 @@ PROVIDERS: dict[str, Provider] = {
     model=_env("GROQ_MODEL", "qwen/qwen3.8-27b"),
     key_env="GROQ_API_KEY",
     rpm=int(_env("TRANSLATE_RPM", "12") or 12),
-    batch=10,
+    # groq answered ten-line batches with two to twenty-eight completion tokens
+    # and a one-line request with a whole array: the request was too big for what
+    # it finishes inside its cap. Six lines at a low temperature, and JSON mode
+    # so the reply cannot be prose.
+    batch=6,
     max_tokens=8192,
+    json_mode=True,
+    temperature=0.2,
   ),
     "openai": Provider(
         name="openai",

@@ -8,6 +8,7 @@ import json
 import threading
 import logging
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -638,6 +639,9 @@ class Translator:
     def _mark_down(self, seconds: float = 120.0) -> None:
         self._down_until[self.pool] = time.time() + seconds
 
+    JSON_HINT = ('\n\nAnswer as a JSON object: {"lines": ["...", "..."]} with exactly '
+                 'the same number of items as the input, in the same order, nothing else.')
+
     def _gemini_body(self, model: str, texts: list[str]) -> dict:
         """The request for one model, with the parameters that model needs.
 
@@ -648,8 +652,13 @@ class Translator:
         cfg = {"temperature": 0.35, "maxOutputTokens": 8192}
         if model.startswith("gemini-4"):
             cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+        if getattr(self.pool_spec, "json_mode", False):
+            # held to JSON: a model that answers in prose or inside a fence was
+            # the "did not return a usable JSON array" that retired gemini on
+            # chapter 38, and the mime type is what stops it writing prose at all
+            cfg["response_mime_type"] = "application/json"
         return {
-            "contents": [{"role": "user", "parts": [{"text": self.prompt_ctx + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
+            "contents": [{"role": "user", "parts": [{"text": (self.prompt_ctx + (self.JSON_HINT if getattr(self.pool_spec, "json_mode", False) else "")) + "\n\n" + json.dumps(texts, ensure_ascii=False)}]}],
             "generationConfig": cfg,
         }
 
@@ -877,7 +886,7 @@ class Translator:
                 "model": model,
                 "temperature": 0.35,
                 "messages": [
-                    {"role": "system", "content": self.prompt_ctx},
+                    {"role": "system", "content": self.prompt_ctx + (self.JSON_HINT if getattr(prov, "json_mode", False) else "")},
                     {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
                 ],
             },
@@ -959,7 +968,7 @@ class Translator:
         headers.update(prov.headers or {})
         body = {
             "model": prov.model,
-            "temperature": 0.35,
+            "temperature": float(getattr(prov, "temperature", 0.35) or 0.35),
             "messages": [
                 {"role": "system", "content": self.prompt_ctx},
                 {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
@@ -969,9 +978,13 @@ class Translator:
         # model spends it thinking and answers with an incomplete array
         if prov.max_tokens:
             body["max_tokens"] = prov.max_tokens
+        if getattr(prov, "json_mode", False):
+            # the shape these services guarantee is an object, not a bare array:
+            # ask for {"lines": [...]} and the bracket scanner takes the array out
+            body["response_format"] = {"type": "json_object"}
         budget = float(os.environ.get("TRANSLATE_429_BUDGET", "180") or 180)
         deadline = time.time() + budget
-        max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "2"))
+        max_tries = 1 + int(os.environ.get("TRANSLATE_503_RETRIES", "3"))
         tries = 0
         last = ""
         while True:
@@ -992,7 +1005,7 @@ class Translator:
             except requests.exceptions.Timeout:
                 tmo = locals().get("tmo", 0) + 1
                 log.warning("%s read timed out (%d), asking again", prov.name, tmo)
-                if tmo >= 3 or time.time() >= deadline:
+                if tmo >= int(getattr(prov, "timeouts_before_retire", 3) or 3) or time.time() >= deadline:
                     # the reason has to survive: a timeout used to leave `last`
                     # empty, which is why the log said "kept failing: " and
                     # nothing else
@@ -1040,14 +1053,18 @@ class Translator:
                     break
                 continue
             if r.status_code in (500, 502, 503, 504):
-                if tries + 1 < max_tries:
+                # a busy model is a wait, not a dead engine: 2s, 5s, 12s with
+                # jitter, three attempts, and then this pool is left for the next
+                # batch instead of the run looping on it
+                if tries < max_tries:
+                    wait = (2, 5, 12)[min(tries, 2)] + random.uniform(0, 1.5)
                     tries += 1
-                    wait = 2 * (2 ** (tries - 1))
-                    log.info("%s busy (HTTP %s), retry %d/%d in %ss",
-                             prov.name, r.status_code, tries, max_tries - 1, wait)
+                    log.info("%s busy (HTTP %s), retry %d/%d in %.1fs",
+                             prov.name, r.status_code, tries, max_tries, wait)
                     time.sleep(wait)
                     continue
                 last = f"HTTP {r.status_code} on {prov.name}"
+                self._bench(prov.name, last)
                 break
             raise RuntimeError(f"{prov.name} error HTTP {r.status_code}: {(r.text or '')[:200]}")
         raise PoolFailed(prov.name, last)
