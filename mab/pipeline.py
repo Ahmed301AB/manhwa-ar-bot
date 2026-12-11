@@ -1866,51 +1866,108 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # every cover is painted before any Arabic is drawn, so a second bubble's
     # paint can never land on a translation already written
     drawn = []
-    for blk, ar, box, colour, paint in jobs:
-        _key = _region_of(box, bubbles) or ("line", tuple(blk.box))
+    # One Arabic block per balloon. The balloon is already the unit of the
+    # erase, so it is the unit of the draw too: fitting each English line's
+    # Arabic into its own line box put a three-line balloon into three thin
+    # strips along its bottom edge. The balloon's lines are joined in reading
+    # order and fitted once to the balloon's own paper.
+    def _split_balloons(_idxs):
+        """Group one region's lines into balloons by stack and column.
+
+        A detected region can hold two bubbles that touch, or one balloon above
+        another. Lines belong to the same balloon only when the next one sits
+        right under the last with no more than a line's worth of gap and shares
+        its column; anything else starts a new balloon.
+        """
+        _out, _cur, _u = [], [], None
+        for _i in sorted(_idxs, key=lambda _n: (jobs[_n][2][1], jobs[_n][2][0])):
+            _b = jobs[_i][2]
+            if _cur:
+                _gap = _b[1] - _u[3]
+                _lh = min(_b[3] - _b[1], _u[3] - _u[1])
+                _ov = min(_b[2], _u[2]) - max(_b[0], _u[0])
+                _narrow = min(_b[2] - _b[0], _u[2] - _u[0])
+                if _gap > max(12, int(0.8 * _lh)) or _ov < 0.2 * max(1, _narrow):
+                    _out.append(_cur)
+                    _cur, _u = [], None
+            _cur.append(_i)
+            _u = _b if _u is None else (min(_u[0], _b[0]), min(_u[1], _b[1]),
+                                        max(_u[2], _b[2]), max(_u[3], _b[3]))
+        if _cur:
+            _out.append(_cur)
+        return _out
+
+    _regions: dict = {}
+    for _i, _j in enumerate(jobs):
+        _regions.setdefault(_region_of(_j[2], bubbles) or ("line", tuple(_j[0].box)),
+                            []).append(_i)
+    _units: list = []
+    for _k, _idxs in _regions.items():
+        _units.extend((_k, _m) for _m in _split_balloons(_idxs))
+    for _key, _members in _units:
+        _why = ""
         if _key in dirty:
             # the balloon was not cleared: English stays, no Arabic goes in
-            img.paste(orig.crop(paint), paint[:2])
-            if paint_boxes and paint in paint_boxes:
-                paint_boxes.remove(paint)
-            rep.english_kept = getattr(rep, "english_kept", 0) + 1
-            rep.notes.append("ص%d: بالونة سيبنا فيها الإنجليزي، المسح ما شالش النص" % number)
-            log.warning("p%d: balloon at %s was not cleared, its english kept and no "
-                        "arabic drawn: %r", number, _key, (blk.text or "")[:40])
-            continue
-        log.info("draw p%d %r -> %r", number, (blk.text or "")[:60], ar[:90])
-        box = _clip_to_bubble(box, bubbles)
-        log.info("p%d: erase box %s, draw box %s, page %dx%d",
-                 number, paint, box, img.width, img.height)
-        if render.draw_arabic(img, box, ar, cfg.font_path, colour,
-                              region=_region_of(box, bubbles), number=number,
-                              ceiling=blk.box, orig_arr=_gray(orig)):
-            rep.translated += 1
-            drawn.append(box)
-            _DRAWN[(number, tuple(blk.box))] = True
-            _ink_density(img, box, number, rep)
-        else:
-            rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
-            # paint that stays behind with nothing drawn in it is a hole in the
-            # drawing. Take it back to the untouched page, and when the rollback
-            # is refused because another line's Arabic is already inside it, put
-            # the original pixels of this line back instead: a balloon whose
-            # English is off the page and has no Arabic in it is worse than one
-            # that kept its English.
-            # The erase walks the whole balloon, not only the paint box, so a
-            # rollback of the paint alone left the rest of the balloon blank:
-            # page 9 of chapter 24 came out with an empty balloon and three
-            # stray marks where "WHAT ON EARTH COULD IT BE?!!" had been. The
-            # balloon's own original pixels go back, which is what "left as
-            # drawn" has to mean.
-            _back = _inner or paint
-            if _rollback_paint(img, orig, paint, keep=drawn) and _restore_english(img, orig, _back):
-                log.warning("p%d: no arabic drawn, paint rolled back: %r",
-                            number, (blk.text or "")[:40])
-            elif _restore_english(img, orig, _back):
+            _why = "dirty"
+        elif any(not jobs[_i][1].strip()
+                 or jobs[_i][1].strip() == (jobs[_i][0].text or "").strip()
+                 for _i in _members):
+            # a balloon is lettered whole or not at all: one line without a
+            # translation and the balloon keeps its English
+            _why = "untranslated"
+        if _why:
+            for _i in _members:
+                _paint = jobs[_i][4]
+                img.paste(orig.crop(_paint), _paint[:2])
+                if paint_boxes and _paint in paint_boxes:
+                    paint_boxes.remove(_paint)
                 rep.english_kept = getattr(rep, "english_kept", 0) + 1
+            if _why == "dirty":
+                rep.notes.append("ص%d: بالونة سيبنا فيها الإنجليزي، المسح ما شالش النص" % number)
+                log.warning("p%d: balloon at %s was not cleared, its english kept and no "
+                            "arabic drawn: %r", number, _key,
+                            (jobs[_members[0]][0].text or "")[:40])
+            else:
+                log.warning("p%d: balloon at %s has a line with no translation, its "
+                            "english kept: %r", number, _key,
+                            (jobs[_members[0]][0].text or "")[:40])
+            continue
+        _box = (min(jobs[_i][2][0] for _i in _members), min(jobs[_i][2][1] for _i in _members),
+                max(jobs[_i][2][2] for _i in _members), max(jobs[_i][2][3] for _i in _members))
+        _ceil = (min(jobs[_i][0].box[0] for _i in _members),
+                 min(jobs[_i][0].box[1] for _i in _members),
+                 max(jobs[_i][0].box[2] for _i in _members),
+                 max(jobs[_i][0].box[3] for _i in _members))
+        _paints = [jobs[_i][4] for _i in _members]
+        _back = (min(_p[0] for _p in _paints), min(_p[1] for _p in _paints),
+                 max(_p[2] for _p in _paints), max(_p[3] for _p in _paints))
+        _ar = " ".join(jobs[_i][1].strip() for _i in _members)
+        log.info("draw p%d balloon %s, %d line(s) -> %r", number, _key, len(_members), _ar[:90])
+        _box = _clip_to_bubble(_box, bubbles)
+        log.info("p%d: erase box %s, draw box %s, page %dx%d",
+                 number, _back, _box, img.width, img.height)
+        if render.draw_arabic(img, _box, _ar, cfg.font_path, jobs[_members[0]][3],
+                              region=_region_of(_box, bubbles), number=number,
+                              ceiling=_ceil, orig_arr=_gray(orig)):
+            rep.translated += len(_members)
+            drawn.append(_box)
+            for _i in _members:
+                _DRAWN[(number, tuple(jobs[_i][0].box))] = True
+            _ink_density(img, _box, number, rep)
+        else:
+            for _i in _members:
+                rep.draw_failures.append(
+                    f"p{number}: {jobs[_i][0].text[:50]} -> {jobs[_i][1][:50]}")
+            # paint that stays behind with nothing drawn in it is a hole in the
+            # drawing: the balloon goes back to the untouched page, unless
+            # another balloon's Arabic is already inside it
+            if _rollback_paint(img, orig, _back, keep=drawn) and _restore_english(img, orig, _back):
+                log.warning("p%d: no arabic drawn, balloon rolled back: %r",
+                            number, (jobs[_members[0]][0].text or "")[:40])
+            elif _restore_english(img, orig, _back):
+                rep.english_kept = getattr(rep, "english_kept", 0) + len(_members)
                 log.warning("p%d: no arabic drawn, english put back: %r",
-                            number, (blk.text or "")[:40])
+                            number, (jobs[_members[0]][0].text or "")[:40])
     if skipped:
         left = getattr(translator, "untranslated", None)
         if left:
