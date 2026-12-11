@@ -1120,7 +1120,12 @@ def _take_pale_residue(img, orig, box, passes=6, dark=5, min_px=12):
     if was < 60:
         return img, 0, was
     # the letter and its own halo, two pixels out
-    zone = ndimage.binary_dilation(keep, iterations=3)
+    # Twelve pixels out, not three: the pale English on chapter 24 page 10 is the
+    # wide soft halo the scanlation draws around its lettering, and it reaches
+    # further than any rim test the erase runs. Only pale pixels inside this zone
+    # are taken, and never a strong one, so the drawing and the balloon's own
+    # outline are left alone.
+    zone = ndimage.binary_dilation(keep, iterations=12)
 
     def _left_now(im):
         cur = np.asarray(im.crop((x0, y0, x1, y1))).astype(np.int16).mean(axis=2)
@@ -1128,7 +1133,12 @@ def _take_pale_residue(img, orig, box, passes=6, dark=5, min_px=12):
         # window: an eightieth of a narrow one sat inside the ghost itself and
         # called the ghost paper, so the fill put the ghost back
         paper = ndimage.percentile_filter(cur.astype(np.int16), 90, size=41)
-        return cur, paper, int((zone & (cur < paper - dark) & (paper > 150)).sum())
+        return cur, paper, int((_ghost(cur, paper)).sum())
+
+    def _ghost(cur, paper):
+        # pale, not strong: five levels off the paper is the faintest the eye
+        # catches under an Arabic line, sixty down is drawing and is never taken
+        return zone & (paper > 150) & (cur < paper - dark) & (cur > paper - 60)
 
     prev = None
     stuck = 0
@@ -1143,7 +1153,7 @@ def _take_pale_residue(img, orig, box, passes=6, dark=5, min_px=12):
         else:
             stuck = 0
         prev = left
-        resid = zone & (cur < paper - dark) & (paper > 150)
+        resid = _ghost(cur, paper)
         fill = paper
         grow = ndimage.binary_dilation(resid, iterations=1)
         patch = np.asarray(img.crop((x0, y0, x1, y1))).astype(np.int16).copy()
