@@ -2075,8 +2075,25 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     crop_rgb = np.asarray(img.crop((x0, y0, x1, y1)))
     crop = crop_rgb.mean(axis=2).astype(np.int16)
     bh, bw = crop.shape
-    ground = float(np.median(crop))
+    # The ground is the paper the line sits on, measured inside the line's own
+    # OCR box. The crop is widened by half the block's width to catch a clipped
+    # line end, and on a night scene that widening is mostly artwork, so the
+    # crop's median said "dark ground" for a white balloon. The erase then took
+    # the black letters for the ground, flooded from the box centre and filled
+    # the balloon with the dark art's colour: chapter 24 page 15 was painted as
+    # a dark rectangle, the gate counted that fill as English still on the page,
+    # and the balloon kept its English. Three of the last four balloons in
+    # English were this, all of them on night scenes.
+    _rb = text_box or box
+    _rx0, _ry0 = max(0, int(_rb[0]) - x0), max(0, int(_rb[1]) - y0)
+    _rx1, _ry1 = min(bw, int(_rb[2]) - x0), min(bh, int(_rb[3]) - y0)
+    _own = crop[_ry0:_ry1, _rx0:_rx1] if (_rx1 - _rx0 >= 8 and _ry1 - _ry0 >= 8) else crop
+    ground = float(np.median(_own))
     dark_ground = ground < 110
+    # a box that is nearly half bright paper is a light ground however dark the
+    # art around it is; the letters are the dark marks on it
+    if dark_ground and float((_own > 175).mean()) >= 0.45:
+        dark_ground = False
     # The local paper has to be measured with the letters taken out first: a
     # 15 px window centred in a thick stroke is mostly stroke, so its median is
     # the ink's own grey and the fill painted the letters back with their own
