@@ -1371,7 +1371,14 @@ class Translator:
         if not out:
             return ""
         first = out[0] if isinstance(out, list) else out
-        return first if isinstance(first, str) else ""
+        first = first if isinstance(first, str) else ""
+        if first:
+            why = reject_reason(text, first)
+            if why:
+                log.warning("solo translation rejected (%s), left as drawn: %r -> %r",
+                            why, (text or "")[:40], first[:40])
+                return ""
+        return first
 
     def retry_untranslated(self, rounds: int = 2, budget_s: float = 240.0) -> int:
         """Re-queue the lines that came out of the page loop with no Arabic.
