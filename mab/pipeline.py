@@ -1627,6 +1627,9 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # SED WN" at the top of a bubble) survived the line-by-line cover and
         # ended up next to the Arabic. Growing the block to its bubble first
         # means the cover and the Arabic both use the bubble's own area.
+        # the line's own OCR box, before it is grown to its bubble: the erase
+        # uses it to decide whether a joined mark sits where the English is
+        _ocr_box = (blk.x0, blk.y0, blk.x1, blk.y1)
         _inner = None
         if cfg.provider != "none" and bubbles:
             _reg = _bubble_region_for(blk.box, bubbles)
@@ -1691,7 +1694,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # the bubble this block was accepted for, never a region it was
             # refused: a refused region would erase the wrong balloon's English
             _ebox = _inner or blk.box
-            covered = _erase_letters(img, orig, _ebox, regions=bubbles, avoid=painted)
+            covered = _erase_letters(img, orig, _ebox, regions=bubbles, avoid=painted,
+                                    text_box=_ocr_box)
             if covered is not None:
                 _erased = True
                 log.info("p%d: erased the letters, no rectangle painted", number)
@@ -2014,7 +2018,7 @@ def _outside_unchanged(img, orig, allow, tol: int = 0) -> bool:
     return not bool(d.any())
 
 
-def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
+def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_box=None):
     """Erase the lettering in `box` letter by letter, and paint nothing else.
 
     The old wipe painted a rectangle and then put the drawing back, which left a
@@ -2106,6 +2110,8 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
         return None
     objs = ndimage.find_objects(lab)
     keep = np.zeros_like(ink)
+    _rejected: list = []
+    _letter_h: list = []
     for rid in range(1, n + 1):
         sl = objs[rid - 1]
         if sl is None:
@@ -2117,8 +2123,55 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=()):
             continue
         # a letter is small; a fold, a guard rail or a tyre is not
         if h > 0.9 * bh or w > 0.9 * bw or h < 2:
+            if h >= 2:
+                _rejected.append(rid)
             continue
         keep[sl] |= (lab[sl] == rid)
+        _letter_h.append(h)
+    # Bold display lettering is drawn as one connected mass: the letters touch,
+    # so a whole word comes out as a single mark wider than the crop test above
+    # allows, was taken for art, and was never erased. On chapter 24 those marks
+    # are the last English on the page: the balloon keeps its English because
+    # the gate still counts letters the walk refused, 8 to 17% of them.
+    # A mark is lettering, not a decoration, when it is as tall as the letters
+    # beside it, sits on paper inside the balloon, and most of it is inside the
+    # line's own OCR box: the box is where the English is known to be, so a
+    # decoration that happens to be paper-backed and line-height fails that last
+    # test.
+    if _rejected and _letter_h:
+        _line_h = float(np.median(_letter_h))
+        _ref_box = text_box or box
+        _bx0, _by0 = int(_ref_box[0]) - x0 - 4, int(_ref_box[1]) - y0 - 4
+        _bx1, _by1 = int(_ref_box[2]) - x0 + 4, int(_ref_box[3]) - y0 + 4
+        for rid in _rejected:
+            sl = objs[rid - 1]
+            if sl is None:
+                continue
+            h = sl[0].stop - sl[0].start
+            if h > 1.6 * _line_h:
+                continue
+            m = lab[sl] == rid
+            tot = int(m.sum())
+            if tot < 40:
+                continue
+            py0, py1 = max(0, sl[0].start - 6), min(bh, sl[0].stop + 6)
+            px0, px1 = max(0, sl[1].start - 6), min(bw, sl[1].stop + 6)
+            win = crop[py0:py1, px0:px1]
+            if win.size == 0:
+                continue
+            _on_paper = (float((win < 90).mean()) if dark_ground
+                         else float((win > 175).mean()))
+            if _on_paper < 0.55:
+                continue
+            iy0, iy1 = max(sl[0].start, _by0), min(sl[0].stop, _by1)
+            ix0, ix1 = max(sl[1].start, _bx0), min(sl[1].stop, _bx1)
+            if iy1 <= iy0 or ix1 <= ix0:
+                continue
+            if int((lab[iy0:iy1, ix0:ix1] == rid).sum()) < 0.6 * tot:
+                continue
+            keep[sl] |= (lab[sl] == rid)
+            log.info("erase: took a joined mark %dx%d px inside the line's box at %s",
+                     h, sl[1].stop - sl[1].start, (x0, y0, x1, y1))
     if int(keep.sum()) < 12:
         return None
     if dark_ground:
