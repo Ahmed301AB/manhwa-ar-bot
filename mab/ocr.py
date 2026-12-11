@@ -533,6 +533,11 @@ def _ocr_quad(image: Image.Image, quad, cfg, scale: float = 2.0):
             for j, tok in enumerate(toks):
                 if not _numericish(tok):
                     continue
+                # only a token that carries a lookalike letter is re-read: a
+                # clean "17" must never be replaced by a smaller read ("17" -> "7"
+                # was what an unconditional re-read did on chapter 40 p11)
+                if not any(ch in "OoIlVv|" for ch in tok):
+                    continue
                 # the same slot in the high-resolution read
                 cand = hi_toks[j] if j < len(hi_toks) else ""
                 num = _clean_number(cand) if cand else None
