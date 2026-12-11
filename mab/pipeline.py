@@ -1472,6 +1472,33 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _g = bubble.panel_kind(orig, b.box)
                 except Exception:  # noqa: BLE001 - never let this stop a page
                     _g = None
+                # Two of three signals drop a block as artwork before it costs a
+                # translation call: no bubble, a low OCR confidence, and pixels
+                # that are not on paper. Chapter 38 page 1 read a hand and a
+                # character's hair as two text crumbs ('aes 2. ie', 'bee') inside
+                # a false bubble; they were translated, measured and reported as
+                # 30% English residue on a box that holds no English at all.
+                try:
+                    _pa = 1.0
+                    _c0 = np.asarray(orig.convert("L"))[b.y0:b.y1, b.x0:b.x1]
+                    if _c0.size:
+                        _pa = float((_c0 > 175).mean())
+                    _sig = 0
+                    _inb = bool(bubbles and _inside_bubble(orig, b.box, bubbles))
+                    if not _inb:
+                        _sig += 1
+                    if float(getattr(b, "conf", 0) or 0) < 55:
+                        _sig += 1
+                    if _pa < 0.35:
+                        _sig += 1
+                    if _sig >= 2:
+                        rep.skipped_sfx += 1
+                        log.info("artwork, dropped before translation: %r (bubble=%s, "
+                                 "conf=%.0f, paper=%.2f)", (b.text or "")[:40], _inb,
+                                 float(getattr(b, "conf", 0) or 0), _pa)
+                        continue
+                except Exception:  # noqa: BLE001 - never drop a page over this
+                    pass
                 if _g is None and not _is_lettering(orig, b.box):
                     # A detected bubble is not proof of lettering: chapter 38
                     # page 1 had a "bubble" over a hand and a character's hair,
