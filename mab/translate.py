@@ -300,6 +300,38 @@ class _Coalescer:
                 job.event.set()
 
 
+_LATIN_IN = re.compile(r"[A-Za-z]")
+_LONE_AR = re.compile(r"(?:^|\s)([\u0621-\u064A]{1,2})(?=\s|$)")
+# words that are meant to stand alone: "يا ساموراي تشان" is not a broken line
+_LONE_OK = {"يا", "و", "لا", "ما", "هل", "من", "في", "أن", "إن", "أو", "لم", "لن",
+            "قد", "ثم", "بل", "كل", "هو", "هي", "هم", "أنا", "ال", "إذ", "أي", "كم"}
+
+
+def reject_reason(src: str, dst: str) -> str:
+    """Why a translation is not usable, or "" when it is.
+
+    The free models answer a short line with a name out of thin air ("I have"
+    became علي), a truncated word ("my new piece" became تني), or a line so far
+    from the source that it is not a translation. Each of those is caught here
+    and retried once on another pool; a line that fails twice keeps its English,
+    because a reported missing line beats nonsense in a bubble.
+    """
+    if not (dst or "").strip():
+        return "empty"
+    if _LATIN_IN.search(dst):
+        return "latin letters in the arabic"
+    for m in _LONE_AR.finditer(dst):
+        if m.group(1) not in _LONE_OK:
+            return "a one or two letter word standing alone: %r" % m.group(1)
+    sw = len((src or "").split())
+    dw = len(dst.split())
+    if sw >= 2 and dw * 4 <= sw:
+        return "far too short for the source (%d words for %d)" % (dw, sw)
+    if sw <= 2 and dw >= 8:
+        return "far too long for the source (%d words for %d)" % (dw, sw)
+    return ""
+
+
 class Translator:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1387,6 +1419,14 @@ class Translator:
             # completion tokens on every ten-line batch and with a complete array
             # on a one-line one. One line at a time is slow, and slow is what a
             # translated line costs against an English one.
+            # Short lines are the weak spot: four words or fewer go to the
+            # strongest pool first, not to whatever the rotation left in place.
+            if all(len((t or "").split()) <= 4 for _, t in first):
+                with self._pool_lock:
+                    for _i, _name in enumerate(self._chain):
+                        if not self._out(_name):
+                            self._pool = _i
+                            break
             queue: list[list[tuple[int, str]]] = [first[: len(lines)]]
             while queue:
                 chunk = queue.pop(0)
@@ -1424,6 +1464,26 @@ class Translator:
                         continue
                 for (i, src), dst in zip(chunk, translated):
                     dst = (dst or "").strip() or src
+                    why = reject_reason(src, dst)
+                    if why:
+                        # one retry, on a different pool: the pool that answered
+                        # is the one whose habit produced this line
+                        log.info("translation rejected (%s), retrying on another pool: %r -> %r",
+                                 why, src[:50], dst[:50])
+                        try:
+                            self._advance()
+                            again = (self.translate_alone(src) or "").strip()
+                        except Exception as exc:  # noqa: BLE001 - keep the English
+                            again = ""
+                            log.warning("the retry for %r failed: %s", src[:40], exc)
+                        if again and not reject_reason(src, again):
+                            dst = again
+                        else:
+                            log.warning("translation rejected twice, left as drawn: %r", src[:50])
+                            result[i] = src
+                            if src not in self.untranslated:
+                                self.untranslated.append(src)
+                            continue
                     if not _ARABIC.search(dst) and _LATIN_WORD.search(src):
                         # the model handed the English back: one plain machine
                         # pass beats leaving an English bubble in an Arabic chapter
