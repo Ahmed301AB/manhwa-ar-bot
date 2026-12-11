@@ -788,25 +788,46 @@ def draw_arabic(
             if _o.ndim > 2:
                 _o = _o[:, :, :3].mean(axis=2)
             _c = np.asarray(img.convert("L"))
-            _sx0, _sy0 = max(0, int(x0)), max(0, int(y0))
-            _sx1, _sy1 = min(_c.shape[1], int(x1)), min(_c.shape[0], int(y1))
+            # The balloon, not the strip the Arabic was fitted into. A line box
+            # is fitted to one line, so a three-line balloon lettered line by
+            # line handed the guard a strip along the bottom to measure and it
+            # passed a draw that landed on the line above ("HOW DO YOU LIKE
+            # THAT, MY COLLEAGUE?" on chapter 24 page 18). The window is the
+            # balloon's own region grown four pixels, and the draw box is always
+            # inside it, so a box that sits anywhere in the balloon is measured
+            # against every line the balloon still holds.
+            _gx0, _gy0, _gx1, _gy1 = int(x0), int(y0), int(x1), int(y1)
+            if region is not None:
+                _gx0 = min(_gx0, int(region[0]) - 4)
+                _gy0 = min(_gy0, int(region[1]) - 4)
+                _gx1 = max(_gx1, int(region[2]) + 4)
+                _gy1 = max(_gy1, int(region[3]) + 4)
+            _sx0, _sy0 = max(0, _gx0), max(0, _gy0)
+            _sx1, _sy1 = min(_c.shape[1], _gx1), min(_c.shape[0], _gy1)
             if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:
                 _og = _o[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
                 _cg = _c[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
-                # the paper beside each pixel, on the untouched page, with a
-                # window wide enough that a stroke cannot vote for itself
-                _paper = _ndi.median_filter(_og, size=15)
+                # the paper beside each pixel on the untouched page: a median
+                # over every fourth pixel, a sixteenth of the work of a full
+                # median, and a stroke still cannot vote for itself
+                _p4 = _ndi.median_filter(_og[::4, ::4], size=4)
+                _paper = np.repeat(np.repeat(_p4, 4, axis=0), 4, axis=1)
+                _paper = _paper[:_og.shape[0], :_og.shape[1]]
+                if _paper.shape != _og.shape:
+                    _paper = np.pad(
+                        _paper,
+                        ((0, _og.shape[0] - _paper.shape[0]),
+                         (0, _og.shape[1] - _paper.shape[1])), mode="edge")
                 _left = ((np.abs(_og - _paper) >= INK_OFF_PX)
                          & (np.abs(_cg - _paper) >= INK_OFF_PX))
-                _raw = int(_left.sum())
                 # No boundary test. Tried and reverted the same night: excluding
                 # marks that touch the balloon contour or the box edge dropped
                 # real lettering, because the draw box is fitted to the line and
                 # the line's own strokes reach its edge. On chapter 24 page 18
                 # that painted Arabic over "HOW DO YOU LIKE THAT, MY COLLEAGUE?"
                 # and the guard passed it (9818 px called outline). The count is
-                # every ink stroke in the box, wherever it sits in the box.
-                _n = _raw
+                # every ink stroke in the window, wherever it sits in the window.
+                _n = int(_left.sum())
                 if _n > LETTER_KEEP_PX:
                     log.warning("p%d: %d px of english still inside the box %s, "
                                 "left as drawn: %r", number, _n,
