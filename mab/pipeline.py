@@ -1079,8 +1079,15 @@ def _take_pale_residue(img, orig, box, passes=6, dark=5, min_px=12):
         return img, 0, 0
     W, H = img.size
     x0, y0, x1, y1 = [int(v) for v in box]
-    x0, y0 = max(0, x0), max(0, y0)
-    x1, y1 = min(W, x1), min(H, y1)
+    # The OCR box clips its own line, and the halo it was drawn with reaches past
+    # it: page 10's lower ellipse is a ghost of the English sitting mostly to the
+    # left of the box that was lettered. Widen the crop the way the erase does,
+    # and let the letter-shape test and the twelve-pixel zone decide what is
+    # taken, so nothing but pale pixels near real lettering is ever filled.
+    _px = max(8, min(160, (x1 - x0) // 2))
+    _py = max(8, min(24, (y1 - y0) // 16))
+    x0, y0 = max(0, x0 - _px), max(0, y0 - _py)
+    x1, y1 = min(W, x1 + _px), min(H, y1 + _py)
     if x1 - x0 < 8 or y1 - y0 < 8:
         return img, 0, 0
     src = a_o[y0:y1, x0:x1]
