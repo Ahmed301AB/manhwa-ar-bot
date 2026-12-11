@@ -1144,6 +1144,69 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
     return img
 
 
+def _residue_pass(img, orig, region, number):
+    """Erase the last of the English a letter erase left inside one balloon.
+
+    The gate counts letter-shaped ink still dark in both images, and a few
+    percent of it survives a letter walk: the rim of a stroke on a JPEG-ed
+    page, a letter the walk skipped because it touched the one beside it.
+    Five to seventeen percent was enough for the gate to give the balloon back
+    its English on chapter 24, which is how a balloon whose wipe had nearly
+    worked came out in English anyway. The survivors inside the balloon are
+    erased here, before the balloon is judged, under the same guards the gate
+    uses: letter-sized, sitting on paper, dark in both images, inside the
+    balloon. Nothing outside the balloon is touched, so a neighbouring balloon,
+    the outline and the art are out of reach.
+    """
+    from scipy import ndimage
+
+    o = _gray(orig)
+    if o is None:
+        return img, 0
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    H, W = a.shape
+    x0, y0, x1, y1 = [int(v) for v in region]
+    x0, y0, x1, y1 = max(0, x0 + 4), max(0, y0 + 4), min(W, x1 - 4), min(H, y1 - 4)
+    if x1 - x0 < 12 or y1 - y0 < 12:
+        return img, 0
+    cur = a[y0:y1, x0:x1]
+    src = o[y0:y1, x0:x1]
+    left = (cur < 150) & (src < 150)
+    if int(left.sum()) < 20:
+        return img, 0
+    lab, n = ndimage.label(left)
+    if not n:
+        return img, 0
+    sizes = np.bincount(lab.ravel())
+    objs = ndimage.find_objects(lab)
+    arr = np.array(img)
+    killed = 0
+    for rid in range(1, n + 1):
+        if sizes[rid] < 20:
+            continue
+        sl = objs[rid - 1]
+        if sl is None:
+            continue
+        hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if hh > 90 or ww > 300:
+            continue
+        py0, py1 = max(0, sl[0].start - 8), min(src.shape[0], sl[0].stop + 8)
+        px0, px1 = max(0, sl[1].start - 8), min(src.shape[1], sl[1].stop + 8)
+        win = src[py0:py1, px0:px1]
+        if win.size == 0 or float((win > 175).mean()) < 0.55:
+            continue
+        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
+        light = win[win > 175]
+        colour = int(np.median(light)) if light.size else 245
+        arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
+        killed += 1
+    if killed:
+        img = Image.fromarray(arr)
+        log.info("p%d: erased %d leftover marks the wipe had missed in the balloon %s",
+                 number, killed, region)
+    return img, killed
+
+
 def _clip_to_bubble(box, regions, frac=0.06):
     """Keep the lettering inside the bubble that holds it.
 
@@ -1337,55 +1400,6 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         blocks = keep
         if not blocks:
             return img
-    # A balloon whose text the OCR read as two lines kept its English, every
-    # time: the one-block-one-bubble guard refused the wipe because the
-    # balloon's other line sat inside the region, so the erase ran over one line
-    # and the gate counted the other line's letters inside that line's box as
-    # English that survived, and the balloon was given back its English. Of the
-    # 16 balloons chapter 24 left in English, 15 were this shape. The lines of
-    # one balloon are joined here, before the translation is asked for, so the
-    # erase, the fit and the Arabic all work on the balloon's own area.
-    # The join is geometric on purpose: two balloons that the detector merged
-    # into one region sit side by side or far apart, and their lines do not
-    # stack with the overlap and the small gap a wrapped line has.
-    if (bubbles and orig is not None and cfg.provider != "none" and not force
-            and len(blocks) > 1):
-        _by_region: dict = {}
-        for _b in blocks:
-            _r = _region_of(_b.box, bubbles)
-            if _r is not None:
-                _by_region.setdefault(tuple(_r), []).append(_b)
-        _joined_away: set = set()
-        for _r, _lines in _by_region.items():
-            if len(_lines) < 2:
-                continue
-            _lines.sort(key=lambda b: (b.y0, b.x0))
-            _take = [_lines[0]]
-            for _b in _lines[1:]:
-                _prev = _take[-1]
-                _ov = min(_prev.x1, _b.x1) - max(_prev.x0, _b.x0)
-                _narrow = max(1, min(_prev.x1 - _prev.x0, _b.x1 - _b.x0))
-                _tall = max(1, max(_prev.y1 - _prev.y0, _b.y1 - _b.y0))
-                if (_ov >= 0.7 * _narrow and (_b.y0 - _prev.y1) <= 0.9 * _tall
-                        and _b.y0 >= _r[1] + 2 and _b.y1 <= _r[3] - 2):
-                    _take.append(_b)
-                else:
-                    break
-            if len(_take) < 2:
-                continue
-            _lead = _take[0]
-            log.info("p%d: joined %d lines of one balloon into one line for the wipe: %r",
-                     number, len(_take),
-                     " | ".join((b.text or "")[:40] for b in _take))
-            _lead.lines = [s for b in _take for s in b.lines if s.strip()]
-            _lead.x0 = min(b.x0 for b in _take)
-            _lead.y0 = min(b.y0 for b in _take)
-            _lead.x1 = max(b.x1 for b in _take)
-            _lead.y1 = max(b.y1 for b in _take)
-            for _b in _take[1:]:
-                _joined_away.add(id(_b))
-        if _joined_away:
-            blocks = [b for b in blocks if id(b) not in _joined_away]
     texts = []
     for b in blocks:
         fixed = _SOURCE_FIXES.get((number, (b.text or "").strip().lower().rstrip(".!~? ")))
@@ -1629,6 +1643,19 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                         _cx = (_b.x0 + _b.x1) / 2.0
                         _cy = (_b.y0 + _b.y1) / 2.0
                         if _rx0 <= _cx <= _rx1 and _ry0 <= _cy <= _ry1:
+                            # A crumb the OCR read off the same balloon ("eee
+                            # ae", "SS are", "MUN am") is not a second balloon.
+                            # Counting it refused the wipe on balloons that hold
+                            # one real line, and the whole balloon was then given
+                            # back its English. Only a line of comparable height
+                            # with more than one word is a second balloon.
+                            _own_h = max(1, blk.y1 - blk.y0)
+                            _words = [w for w in (_b.text or "").split()
+                                      if sum(ch.isalpha() for ch in w) >= 2]
+                            if (_b.y1 - _b.y0) < 0.5 * _own_h or len(_words) < 2:
+                                log.info("p%d: a crumb inside the bubble, not a second "
+                                         "line: %r", number, (_b.text or "")[:40])
+                                continue
                             _inside.append(_b.box)
                 except NameError:
                     _inside = []
@@ -1660,6 +1687,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if covered is not None:
                 _erased = True
                 log.info("p%d: erased the letters, no rectangle painted", number)
+                if _inner is not None:
+                    # the gate counts what is still dark in both images, and a
+                    # few percent of rims was enough for it to give the balloon
+                    # back its English; the survivors go before it is judged
+                    _clean, _killed = _residue_pass(covered[0], orig, _inner, number)
+                    if _killed:
+                        covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
                 and not in_bubble):
             # No bubble holds this line: a bubble whose white runs into the page
