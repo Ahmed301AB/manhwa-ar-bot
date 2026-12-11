@@ -374,6 +374,54 @@ def reject_reason(src: str, dst: str) -> str:
     return ""
 
 
+_LOOKALIKE_MAP = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1",
+                                "V": "7", "v": "7"})
+_NUMISH = re.compile(r"^[0-9OoIlVv|]+$")
+
+
+def _numish(tok: str) -> bool:
+    return bool(tok) and bool(_NUMISH.match(tok)) and any(ch.isdigit() for ch in tok)
+
+
+def clean_numbers(text: str):
+    """The line with its numbers put back together, or None when one cannot be.
+
+    One choke point, whatever produced the line. The OCR splits a number into
+    pieces and reads its digits as letters - "70 JAPANESE COCKROACHES NORMALLY
+    ALSO FAT HUMANS" arrived as "V0 ... 7" - so a lookalike token is mapped back
+    to digits, and a single digit repeated at the far end of the line is the
+    other half of that number, dropped. A number-shaped token that does not map
+    to clean digits returns None: the line then keeps its English, because a
+    wrong number in dialogue is worse than an English balloon.
+    """
+    toks = (text or "").split()
+    if not toks:
+        return text
+    fixed = []
+    for tok in toks:
+        if _numish(tok):
+            mapped = tok.translate(_LOOKALIKE_MAP)
+            if not mapped.isdigit():
+                log.warning("a number-shaped token did not map to digits: %r; the "
+                            "line is left as drawn", tok)
+                return None
+            fixed.append(mapped)
+        else:
+            fixed.append(tok)
+    # "70 ... 7": the trailing single digit is the first digit of the number
+    # that was split, not a second number
+    if (len(fixed) > 1 and fixed[0].isdigit() and len(fixed[0]) > 1
+            and fixed[-1].isdigit() and len(fixed[-1]) == 1
+            and fixed[0].startswith(fixed[-1])):
+        log.info("dropped the other half of a split number %r at the end of the line",
+                 fixed[-1])
+        fixed = fixed[:-1]
+    out = " ".join(fixed)
+    if out != (text or "").strip():
+        log.info("numbers cleaned at the choke point: %r -> %r", (text or "")[:50], out[:50])
+    return out
+
+
 class Translator:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1474,6 +1522,12 @@ class Translator:
             # Offline check of the drawing path: no model, no network, a fixed
             # Arabic line in every balloon so the pages can be looked at.
             return [self.STUB_LINE if (t or "").strip() else "" for t in texts]
+        # every line, whatever path produced it, passes here first
+        cleaned: list[str] = []
+        for t in texts:
+            c = clean_numbers(t)
+            cleaned.append(t if c is None else c)
+        texts = cleaned
         result = [""] * len(texts)
         todo: list[tuple[int, str]] = []
         for i, t in enumerate(texts):
