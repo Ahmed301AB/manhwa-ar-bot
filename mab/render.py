@@ -20,6 +20,17 @@ FLOOR_RATIO = 0.55
 # Arabic entirely: a purely absolute floor refused twelve lines on chapter 24
 # that had been lettered at 11 to 37 px all along.
 FLOOR_PX = 40
+# How much English may still be on the page under the rectangle the Arabic is
+# about to be painted into, in pixels of lettering dark in both the untouched
+# page and the page as it stands. The draw box is grown to the bubble's paper
+# and rebuilt from it, and both move the Arabic off the box the erase actually
+# cleared: chapter 24 pages 10, 13 and 18 came out with the Arabic squeezed
+# into the one clear strip, drawn straight across the English that was never
+# erased. The erase gate measures the erase box, so it reports nothing left and
+# passes. A couple of letters is the most that may be underneath; past that the
+# line keeps its English, which is worse to read than Arabic and far better
+# than Arabic on top of English.
+LETTER_KEEP_PX = 400
 HAS_RAQM = features.check("raqm")
 try:  # optional: only needed on Pillow builds without libraqm
     import arabic_reshaper
@@ -755,6 +766,27 @@ def draw_arabic(
         log.warning("p%d: arabic would be %d px, under the %d px floor, left as drawn: %r",
                     number, font.size, floor, text[:40])
         return False
+    if orig_arr is not None:
+        # Nothing is painted over English that is still there. Measured inside
+        # the rectangle this draw is about to fill, against the untouched page:
+        # a pixel dark in both is a stroke of the original lettering, and the
+        # Arabic would be laid on top of it.
+        try:
+            _o = np.asarray(orig_arr)
+            _c = np.asarray(img.convert("L"))
+            _sx0, _sy0 = max(0, int(x0)), max(0, int(y0))
+            _sx1, _sy1 = min(_c.shape[1], int(x1)), min(_c.shape[0], int(y1))
+            if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:
+                _left = ((_o[_sy0:_sy1, _sx0:_sx1] < 120)
+                         & (_c[_sy0:_sy1, _sx0:_sx1] < 120))
+                _n = int(_left.sum())
+                if _n > LETTER_KEEP_PX:
+                    log.warning("p%d: %d px of english still inside the box %s, "
+                                "left as drawn: %r", number, _n,
+                                (_sx0, _sy0, _sx1, _sy1), text[:40])
+                    return False
+        except Exception:  # noqa: BLE001 - a failed measurement must not eat the draw
+            pass
     y = y0 + max(0, (box_h - need_h) // 2)
     # What the renderer actually paints, measured on the image, so a draw that
     # returns true and lands somewhere else can be told from one that never
