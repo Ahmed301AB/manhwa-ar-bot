@@ -18,6 +18,7 @@ Site specific hints live in mab/sites.py and are only used as a last resort.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 import logging
@@ -126,8 +127,46 @@ def make_session(cfg) -> requests.Session:
     return s
 
 
+# Some sites only show a chapter to a signed-in reader. Their session comes from
+# the environment, never from the repository: host fragment -> variable name.
+SITE_COOKIE_ENV = {
+    "manhuatop.org": "MANHUATOP_COOKIE",
+}
+
+
+def _cookie_env_for(url: str) -> tuple[str | None, str]:
+    host = urlparse(url).netloc.lower()
+    for fragment, var in SITE_COOKIE_ENV.items():
+        if host.endswith(fragment):
+            return var, (os.environ.get(var) or "").strip()
+    return None, ""
+
+
+def _apply_site_cookies(session: requests.Session, url: str) -> str:
+    """Put the configured session on the session; return the variable name used."""
+    var, raw = _cookie_env_for(url)
+    if not var or not raw:
+        return ""
+    host = urlparse(url).netloc
+    for part in raw.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name and value:
+            session.cookies.set(name.strip(), value.strip(), domain=host)
+    log.info("%s: using the session from %s (%d cookie(s))", host, var, len(session.cookies))
+    return var
+
+
+def _login_wall(url: str, final_url: str, html: str) -> bool:
+    """True when the site answered with its sign-in page instead of the chapter."""
+    if "/login" in urlparse(final_url).path.lower():
+        return True
+    low = html.lower()
+    return 'name="password"' in low or "returnTo=" in final_url
+
+
 def get_html(url: str, cfg, session: requests.Session | None = None, tries: int = 2) -> str:
     s = session or make_session(cfg)
+    _apply_site_cookies(s, url)
     # a session that has not visited the site yet looks new to a bot check: the
     # home page first, which sets the clearance cookie, then the page asked for
     _host = urlparse(url).netloc
@@ -150,6 +189,22 @@ def get_html(url: str, cfg, session: requests.Session | None = None, tries: int 
                                "Sec-Fetch-Site": "same-origin"})
             if r.status_code == 200 and r.text:
                 r.encoding = r.apparent_encoding or r.encoding
+                if _login_wall(url, r.url, r.text):
+                    var, raw = _cookie_env_for(url)
+                    if not var:
+                        raise FetchError(
+                            f"{urlparse(url).netloc} answered with its sign-in page; this site "
+                            "needs a logged-in session to show a chapter."
+                        )
+                    if not raw:
+                        raise FetchError(
+                            f"{urlparse(url).netloc} answered with its sign-in page. Set {var} "
+                            "to a logged-in session cookie for this site."
+                        )
+                    raise FetchError(
+                        f"{urlparse(url).netloc} answered with its sign-in page even with {var} "
+                        "set, so that session is not signed in any more."
+                    )
                 return r.text
             last = FetchError(f"HTTP {r.status_code} from {urlparse(url).netloc}")
             if r.status_code in (403, 429, 503) and attempt + 1 < tries:
@@ -174,6 +229,17 @@ def get_html(url: str, cfg, session: requests.Session | None = None, tries: int 
     # straight from their CDN, which was never blocked.
     proxied = _via_reader(url, cfg)
     if proxied:
+        if _login_wall(url, url, proxied):
+            var, raw = _cookie_env_for(url)
+            if not var:
+                raise FetchError(
+                    f"{urlparse(url).netloc} shows a sign-in page to the reader too; "
+                    "this site needs a logged-in session to show a chapter."
+                )
+            raise FetchError(
+                f"{urlparse(url).netloc} shows a sign-in page to the reader too"
+                + (" even with " + var + " set." if raw else f"; set {var}.")
+            )
         log.info("fetched %s through a reader proxy after the direct request was refused",
                  urlparse(url).netloc)
         return proxied
