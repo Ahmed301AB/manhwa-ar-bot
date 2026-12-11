@@ -1485,6 +1485,7 @@ class Translator:
                     log.info("cached line rejected by the guard, asking again: %r", t[:40])
                     del self.cache[key]
                 else:
+                    log.info("cached line: %r -> %r", (t or "")[:50], (self.cache[key] or "")[:50])
                     result[i] = self.cache[key]
             elif not t.strip():
                 result[i] = ""
@@ -1589,4 +1590,29 @@ class Translator:
                 self._save_cache()
                 if self.pool in ("gemini", "pollinations", "openai"):
                     time.sleep(float(os.environ.get("TRANSLATE_PAUSE", "0.4")))
+        # Last gate, over every pair whatever produced it: a cached line, a
+        # fallback, a retry. Nothing leaves this function that today's rules
+        # would refuse, and a line that cannot be fixed keeps its English.
+        for i, t in enumerate(texts):
+            out = (result[i] or "").strip()
+            if not (t or "").strip() or not out:
+                continue
+            why = reject_reason(t, out)
+            if not why:
+                continue
+            log.warning("final gate rejected a line (%s), retrying once: %r -> %r",
+                        why, (t or "")[:50], out[:50])
+            again = ""
+            try:
+                again = (self.translate_alone(t) or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("the final gate's retry failed: %s", exc)
+            if again and not reject_reason(t, again):
+                result[i] = again
+                self.cache[self._key(t)] = again
+            else:
+                log.warning("final gate: left as drawn: %r", (t or "")[:50])
+                result[i] = t
+                if t not in self.untranslated:
+                    self.untranslated.append(t)
         return result
