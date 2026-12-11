@@ -1217,7 +1217,7 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
     return img
 
 
-def _residue_pass(img, orig, region, number):
+def _residue_pass(img, orig, region, number, block_box=None, licence=False, line_h=0):
     """Erase the last of the English a letter erase left inside one line's box.
 
     The gate counts letter-shaped ink still dark in both images, and a few
@@ -1266,8 +1266,35 @@ def _residue_pass(img, orig, region, number):
         seen += 1
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
         if hh > 90 or ww > 300:
-            big += 1
-            continue
+            # Bold display lettering joins into one mass and is skipped here as
+            # art, which is how chapter 38 page 3 kept "SCATTER AND SEARCH THE
+            # HOSPITAL." in English ("4 marks, 4 too big, 0 erased"). The licence
+            # to erase such a mark is deliberately narrow, because the first
+            # attempt at it painted a white block across a hand and a character's
+            # hair: the mark must be inside the line's own box, no taller than
+            # three times the line height, and at least four fifths of its pixels
+            # must sit on paper. A drawing is not on paper whatever its size.
+            if not (licence and block_box and line_h > 0 and hh <= 3 * line_h):
+                big += 1
+                continue
+            _bb = block_box
+            if not (sl[1].start + x0 >= _bb[0] - 8 and sl[0].start + y0 >= _bb[1] - 8
+                    and sl[1].stop + x0 <= _bb[2] + 8 and sl[0].stop + y0 <= _bb[3] + 8):
+                big += 1
+                continue
+            _mk = lab[sl] == rid
+            _win = src[max(0, sl[0].start - 4):sl[0].stop + 4,
+                       max(0, sl[1].start - 4):sl[1].stop + 4]
+            _ring = np.ones(_win.shape, bool)
+            _ring[max(0, 4):max(0, _win.shape[0] - 4), max(0, 4):max(0, _win.shape[1] - 4)] = False
+            _paper_ratio = (float((_win[_ring] > 175).mean()) if _ring.any() else 0.0)
+            if _paper_ratio < 0.8:
+                log.info("p%d: a joined mark %dx%d px is mostly on the drawing "
+                         "(paper %.2f), left alone", number, hh, ww, _paper_ratio)
+                big += 1
+                continue
+            log.info("p%d: a joined mark %dx%d px on paper inside the line's own "
+                     "box is lettering, erased", number, hh, ww)
         _pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - _pad), min(src.shape[0], sl[0].stop + _pad)
         px0, px1 = max(0, sl[1].start - _pad), min(src.shape[1], sl[1].stop + _pad)
@@ -1841,7 +1868,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _gx, _gy = 4, 4
                     _gbox = (max(0, blk.x0 - _gx), max(0, blk.y0 - _gy),
                              min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
-                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number)
+                    _words = [w for w in (blk.text or "").split()
+                              if sum(ch.isalpha() for ch in w) >= 2]
+                    _licence = bool(len(_words) >= 2 and float(getattr(blk, "conf", 0) or 0) >= 55)
+                    _lh = max(1, blk.y1 - blk.y0)
+                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number,
+                                                    block_box=blk.box, licence=_licence,
+                                                    line_h=_lh)
                     if _killed:
                         covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
