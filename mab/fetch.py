@@ -469,7 +469,19 @@ def resolve_input(text: str, cfg) -> str:
             "Send the full chapter link instead."
         )
     html = get_html(series, cfg)
-    for label, href in find_chapter_links(html, series):
+    links = find_chapter_links(html, series)
+    for label, href in links:
         if _chapter_number(label) == number or _chapter_number(href) == number:
             return href
+    # Some series pages (manhuatop.org) only link the first and latest
+    # chapter in the HTML and load the rest with script. The chapter URL
+    # pattern is still visible in those two links, so swap the number in
+    # one of them instead of giving up.
+    for _label, href in links:
+        m = re.search(r"(chapter[-_/]?)\d+(?:\.\d+)?", href, re.I)
+        if m:
+            guess = href[: m.start()] + m.group(1) + f"{number:g}" + href[m.end():]
+            log.info("chapter %g not linked from %s; trying %s", number, series, guess)
+            return guess
     raise FetchError(f"chapter {number:g} is not linked from {series}")
+
