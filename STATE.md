@@ -123,3 +123,16 @@ The chapter stops itself at `CHAPTER_BUDGET_MIN` (default 38, under the job's
 judges the chapter, so a chapter that cannot ship (English left in a bubble, or
 pages that never started) still uploads its pages and the run still fails. A run
 that dies at the cap uploads nothing and teaches nothing.
+
+## Tried and rejected
+
+- **Name repair from the page's own spelling.** Rule: a token read once at low
+  confidence, with the same word elsewhere on the page spelled differently and
+  more confidently, takes the confident spelling. Rejected on chapter 39 page 7:
+  the page's other spelling of that name is itself misread ("CAMURAI-CHAN", conf
+  40) and it beat the correct "SAMURAI-CHAN" (conf 23), so the rule rewrote a
+  correct balloon with a wrong name and also rewrote ordinary words (WHEN, MAKE,
+  MESS, AND, YOU). A narrowed version (confident spelling at least twice at conf
+  75 or more, one letter apart, misread under 55) never fires on that page,
+  because SAMURAI is never spelled confidently there. Not worth its risk; the
+  per-quad OCR below reads the name correctly on its own.

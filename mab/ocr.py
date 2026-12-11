@@ -460,69 +460,107 @@ def _edit_distance(a: str, b: str, cap: int = 3) -> int:
     return prev[-1]
 
 
-NAME_RE = re.compile(r"^[A-Z][A-Za-z'-]{2,}$")
+def _ocr_quad(image: Image.Image, quad, cfg, scale: float = 2.0):
+    """One detected line quad, read on its own.
 
-
-def repair_names(blocks: list["Block"]) -> int:
-    """Spell a misread name the way the page spells it, when the page is sure.
-
-    A name read once at low confidence, with the same word elsewhere on the page
-    spelled differently and confidently, is that word. The bar is deliberately
-    high: the confident spelling has to appear more than once at a good
-    confidence, and the two spellings may differ by one letter. Chapter 39 page 7
-    read SAMURAI as GAMURAI once and never spelled it confidently anywhere, and a
-    looser version of this rule replaced two correct spellings with a wrong one,
-    so nothing is changed there.
-
-    Numbers are never touched here: "SO" read as "50" is not a name, and a number
-    rewritten by guesswork is worse than a clumsy sentence.
+    The page used to go to tesseract in tiles, and a row that crossed a tile edge
+    or a stylised letter was simply missed: chapter 39 page 1 lost the first row
+    of a balloon ("I have to go make") and the model filled the gap with a number
+    that was never there. The detector already knows where every line is, so each
+    quad is cropped and read alone. A quad that reads nothing returns None, and
+    its balloon keeps its English instead of being lettered from half a sentence.
     """
-    seen: dict[str, list[float]] = {}
+    x0, y0, x1, y1 = (int(v) for v in tuple(quad)[:4])
+    pad = 4
+    ax0, ay0 = max(0, x0 - pad), max(0, y0 - pad)
+    ax1, ay1 = min(image.width, x1 + pad), min(image.height, y1 + pad)
+    if ax1 - ax0 < 10 or ay1 - ay0 < 8:
+        return None
+    crop = image.crop((ax0, ay0, ax1, ay1)).convert("RGB")
+    big = crop.resize((max(1, int(crop.width * scale)), max(1, int(crop.height * scale))),
+                      Image.LANCZOS)
+    try:
+        words = _run_tsv(big, psm=7)
+    except Exception:  # noqa: BLE001 - one line must not lose the page
+        return None
+    if not words:
+        return None
+    words = [Word(w.text, w.conf,
+                  ax0 + int(w.x0 / scale), ay0 + int(w.y0 / scale),
+                  ax0 + int(w.x1 / scale), ay0 + int(w.y1 / scale)) for w in words]
+    best = max(w.conf for w in words)
+    if best < cfg.min_ocr_conf:
+        return None
+    words.sort(key=lambda w: w.x0)
+    text = " ".join(w.text for w in words).strip()
+    if not text:
+        return None
+    return Block(lines=[text], x0=x0, y0=y0, x1=x1, y1=y1,
+                 conf=sum(w.conf for w in words) / len(words), words=words)
+
+
+def merge_stacked(blocks: list["Block"]) -> list["Block"]:
+    """Lines of one balloon become one block.
+
+    The detector returns one quad per line, so a four-line balloon arrives as
+    four blocks: four translation calls, and four Arabic lines fighting for one
+    bubble. Lines stacked on the same centre, of comparable width, close enough
+    vertically, are one balloon's text and are joined top to bottom.
+    """
+    blocks = sorted(blocks, key=lambda b: (b.y0, b.x0))
+    groups: list[list[Block]] = []
     for b in blocks:
-        for w in b.words:
-            t = w.text.strip(".,!?~\u2026\"'()")
-            if not NAME_RE.match(t) or len(t) < 4:
-                continue
-            seen.setdefault(t, []).append(w.conf)
-    fixed = 0
-    for b in blocks:
-        for w in b.words:
-            t = w.text.strip(".,!?~\u2026\"'()")
-            if not NAME_RE.match(t) or len(t) < 4:
-                continue
-            mine = seen.get(t) or []
-            if len(mine) != 1 or w.conf >= 55:
-                continue
-            best = None
-            for cand, confs in seen.items():
-                if cand == t or len(confs) < 2:
-                    continue
-                mean = sum(confs) / len(confs)
-                if mean < 75 or mean <= w.conf + 15:
-                    continue
-                if _edit_distance(t, cand, cap=2) > 1:
-                    continue
-                if best is None or mean > best[1]:
-                    best = (cand, mean)
-            if best is None:
-                continue
-            for i, ln in enumerate(b.lines):
-                if t in ln:
-                    b.lines[i] = ln.replace(t, best[0])
-                    fixed += 1
-                    log.info("misread name %r read as %r (conf %.0f -> %.0f)",
-                             t, best[0], w.conf, best[1])
-                    break
-    return fixed
+        placed = False
+        for g in groups:
+            last = g[-1]
+            gap = b.y0 - last.y1
+            lh = max(1, min(last.h, b.h))
+            cx1 = (last.x0 + last.x1) / 2.0
+            cx2 = (b.x0 + b.x1) / 2.0
+            wa, wb = max(1, last.w), max(1, b.w)
+            if (gap <= 1.1 * lh and abs(cx1 - cx2) <= 0.35 * max(wa, wb)
+                    and min(wa, wb) / max(wa, wb) >= 0.55):
+                g.append(b)
+                placed = True
+                break
+        if not placed:
+            groups.append([b])
+    out = []
+    for g in groups:
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        out.append(Block(lines=[x.text for x in g if x.text],
+                         x0=min(x.x0 for x in g), y0=min(x.y0 for x in g),
+                         x1=max(x.x1 for x in g), y1=max(x.y1 for x in g),
+                         conf=sum(x.conf for x in g) / len(g),
+                         words=[w for x in g for w in x.words]))
+    out.sort(key=lambda b: (b.y0, b.x0))
+    return out
 
 
 def find_blocks(image: Image.Image, cfg) -> list[Block]:
+    # Every line the detector found is read on its own. This replaces the tiled
+    # whole-page pass, which missed rows and glued neighbours together by
+    # position; the tile path stays as the fallback for a page the detector
+    # cannot read.
+    quads: list[tuple] = []
+    try:
+        from . import detect
+        quads = detect.page_quads(image)
+    except Exception:  # noqa: BLE001 - the tiled pass below still runs
+        quads = []
+    if quads:
+        blocks = [b for b in (_ocr_quad(image, q, cfg) for q in quads) if b is not None]
+        if blocks:
+            blocks = merge_stacked(merge_same_row(blocks))
+            blocks.sort(key=lambda b: (b.y0, b.x0))
+            return blocks[: cfg.max_blocks_per_page]
     words = ocr_words(image, min_conf=cfg.min_ocr_conf, scale=getattr(cfg, "ocr_scale", 1.0))
     # a row that crosses a tile edge is read twice, and the two reads land on the
     # same ink: one word, one entry, the higher confidence kept
     words = _dedupe_words(words)
     blocks = group_words(words)
     blocks = merge_same_row(blocks)
-    repair_names(blocks)
     blocks.sort(key=lambda b: (b.y0, b.x0))
     return blocks[: cfg.max_blocks_per_page]
