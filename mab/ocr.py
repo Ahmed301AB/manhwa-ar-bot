@@ -4,11 +4,14 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import logging
 import tempfile
 from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image
+
+log = logging.getLogger(__name__)
 
 ALNUM = re.compile(r"[A-Za-z0-9]")
 
@@ -360,8 +363,166 @@ def group_words(words: list[Word]) -> list[Block]:
     return out
 
 
+def _dedupe_words(words: list[Word]) -> list[Word]:
+    """One word, one entry.
+
+    The page is OCR'd in tiles, and a row that crosses a tile edge is read twice:
+    chapter 39 page 1 gave "Ihave a second one~" and "to go make" as two blocks
+    over the same visual row, which was two reads of one line ("I have to go make
+    a second one~"). Two boxes over the same ink are one word, and the higher
+    confidence wins.
+    """
+    kept: list[Word] = []
+    for w in sorted(words, key=lambda x: -x.conf):
+        dup = False
+        for k in kept:
+            ix = max(0, min(w.x1, k.x1) - max(w.x0, k.x0))
+            iy = max(0, min(w.y1, k.y1) - max(w.y0, k.y0))
+            small = min((w.x1 - w.x0) * (w.y1 - w.y0), (k.x1 - k.x0) * (k.y1 - k.y0))
+            if small > 0 and (ix * iy) / small > 0.6:
+                dup = True
+                break
+        if not dup:
+            kept.append(w)
+    return kept
+
+
+def _same_row_blocks(a: "Block", b: "Block") -> bool:
+    """Two blocks over the same row of the same balloon."""
+    ox = min(a.x1, b.x1) - max(a.x0, b.x0)
+    if ox <= 0:
+        return False
+    if ox < 0.25 * max(1, min(a.w, b.w)):
+        return False
+    acy = (a.y0 + a.y1) / 2.0
+    bcy = (b.y0 + b.y1) / 2.0
+    return abs(acy - bcy) <= 0.5 * max(1, min(a.h, b.h))
+
+
+def _rebuild_block(group: list["Block"]) -> "Block":
+    """One block from several, its words put back in reading order."""
+    words = _dedupe_words([w for b in group for w in b.words])
+    words.sort(key=lambda w: (w.cy, w.x0))
+    rows: list[list[Word]] = []
+    for w in words:
+        if rows and abs(w.cy - sum(x.cy for x in rows[-1]) / len(rows[-1])) <= max(6, 0.5 * w.h):
+            rows[-1].append(w)
+        else:
+            rows.append([w])
+    lines = [" ".join(x.text for x in sorted(r, key=lambda x: x.x0)) for r in rows if r]
+    if not lines:
+        return group[0]
+    return Block(
+        lines=lines,
+        x0=min(w.x0 for w in words), y0=min(w.y0 for w in words),
+        x1=max(w.x1 for w in words), y1=max(w.y1 for w in words),
+        conf=sum(w.conf for w in words) / max(1, len(words)), words=words,
+    )
+
+
+def merge_same_row(blocks: list["Block"]) -> list["Block"]:
+    """Blocks over one row of one balloon become one block.
+
+    A line read twice is two translation calls and two Arabic lines fighting for
+    one bubble. Merged here, before anything is translated or measured.
+    """
+    used = [False] * len(blocks)
+    out: list[Block] = []
+    for i, a in enumerate(blocks):
+        if used[i]:
+            continue
+        used[i] = True
+        group = [a]
+        grew = True
+        while grew:
+            grew = False
+            for j, b in enumerate(blocks):
+                if used[j]:
+                    continue
+                if any(_same_row_blocks(g, b) for g in group):
+                    group.append(b)
+                    used[j] = True
+                    grew = True
+        out.append(_rebuild_block(group) if len(group) > 1 else a)
+    out.sort(key=lambda b: (b.y0, b.x0))
+    return out
+
+
+def _edit_distance(a: str, b: str, cap: int = 3) -> int:
+    if abs(len(a) - len(b)) > cap:
+        return cap + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+NAME_RE = re.compile(r"^[A-Z][A-Za-z'-]{2,}$")
+
+
+def repair_names(blocks: list["Block"]) -> int:
+    """Spell a misread name the way the page spells it, when the page is sure.
+
+    A name read once at low confidence, with the same word elsewhere on the page
+    spelled differently and confidently, is that word. The bar is deliberately
+    high: the confident spelling has to appear more than once at a good
+    confidence, and the two spellings may differ by one letter. Chapter 39 page 7
+    read SAMURAI as GAMURAI once and never spelled it confidently anywhere, and a
+    looser version of this rule replaced two correct spellings with a wrong one,
+    so nothing is changed there.
+
+    Numbers are never touched here: "SO" read as "50" is not a name, and a number
+    rewritten by guesswork is worse than a clumsy sentence.
+    """
+    seen: dict[str, list[float]] = {}
+    for b in blocks:
+        for w in b.words:
+            t = w.text.strip(".,!?~\u2026\"'()")
+            if not NAME_RE.match(t) or len(t) < 4:
+                continue
+            seen.setdefault(t, []).append(w.conf)
+    fixed = 0
+    for b in blocks:
+        for w in b.words:
+            t = w.text.strip(".,!?~\u2026\"'()")
+            if not NAME_RE.match(t) or len(t) < 4:
+                continue
+            mine = seen.get(t) or []
+            if len(mine) != 1 or w.conf >= 55:
+                continue
+            best = None
+            for cand, confs in seen.items():
+                if cand == t or len(confs) < 2:
+                    continue
+                mean = sum(confs) / len(confs)
+                if mean < 75 or mean <= w.conf + 15:
+                    continue
+                if _edit_distance(t, cand, cap=2) > 1:
+                    continue
+                if best is None or mean > best[1]:
+                    best = (cand, mean)
+            if best is None:
+                continue
+            for i, ln in enumerate(b.lines):
+                if t in ln:
+                    b.lines[i] = ln.replace(t, best[0])
+                    fixed += 1
+                    log.info("misread name %r read as %r (conf %.0f -> %.0f)",
+                             t, best[0], w.conf, best[1])
+                    break
+    return fixed
+
+
 def find_blocks(image: Image.Image, cfg) -> list[Block]:
     words = ocr_words(image, min_conf=cfg.min_ocr_conf, scale=getattr(cfg, "ocr_scale", 1.0))
+    # a row that crosses a tile edge is read twice, and the two reads land on the
+    # same ink: one word, one entry, the higher confidence kept
+    words = _dedupe_words(words)
     blocks = group_words(words)
+    blocks = merge_same_row(blocks)
+    repair_names(blocks)
     blocks.sort(key=lambda b: (b.y0, b.x0))
     return blocks[: cfg.max_blocks_per_page]
