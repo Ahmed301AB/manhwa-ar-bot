@@ -57,8 +57,24 @@ _MANHUATOP_URL = re.compile(r"manhuatop\.org/manhua/([^/]+)/chapter-([0-9]+(?:\.
 _SERIES_HASH = re.compile(r"manga_([0-9a-f]{16,})", re.I)
 
 
+def _count_cache_path(cfg, key: str):
+    from pathlib import Path
+
+    base = Path(getattr(cfg, "workdir", "/tmp/manhwa-bot")) / "pagecount"
+    base.mkdir(parents=True, exist_ok=True)
+    return base / (key + ".json")
+
+
 def manhuatop_pages(url: str, html: str, cfg, session) -> list[str]:
-    """The image urls of this chapter, read straight off the image host."""
+    """The image urls of this chapter, read straight off the image host.
+
+    The host refuses an address that asks too much, so this asks as little as it
+    can: HEAD only, stop at the first miss, one keep-alive session, and the count
+    it learned last time is remembered per chapter, so a second run of the same
+    chapter costs one request instead of thirty.
+    """
+    import json
+
     m = _MANHUATOP_URL.search(url)
     if not m:
         return []
@@ -73,23 +89,65 @@ def manhuatop_pages(url: str, html: str, cfg, session) -> list[str]:
     if not series:
         return []
 
-    urls: list[str] = []
-    misses = 0
-    for k in range(1, MANHUATOP_PROBE_CAP + 1):
+    def build(count: int) -> list[str]:
+        return [MANHUATOP_CDN.format(series=series, n=number, k=k) for k in range(1, count + 1)]
+
+    key = f"manhuatop_{slug}_{number}"
+    cached = 0
+    try:
+        path = _count_cache_path(cfg, key)
+        if path.exists():
+            cached = int(json.loads(path.read_text()).get("count") or 0)
+    except Exception:
+        cached = 0
+
+    def one(k: int) -> tuple[bool, bool]:
+        """(exists, refused) for image k."""
         u = MANHUATOP_CDN.format(series=series, n=number, k=k)
         try:
             r = session.head(u, timeout=cfg.request_timeout, allow_redirects=True)
-            if r.status_code == 405 or r.status_code == 403:
-                r = session.get(u, timeout=cfg.request_timeout, headers={"Range": "bytes=0-0"})
+            if r.status_code == 200:
+                return True, False
+            if r.status_code == 404:
+                return False, False
+            # HEAD refused or not allowed: ask for the first kilobyte instead
+            r = session.get(u, timeout=cfg.request_timeout, stream=True,
+                            headers={"Range": "bytes=0-1023"})
+            try:
+                r.content
+            finally:
+                r.close()
+            if r.status_code in (200, 206):
+                return True, False
+            if r.status_code == 404:
+                return False, False
+            return False, True
         except Exception:
+            return False, True
+
+    if cached:
+        ok, refused = one(1)
+        if ok:
+            log.info("manhuatop: %d page(s) remembered for chapter %s", cached, number)
+            return build(cached)
+        if refused:
+            return []
+
+    urls: list[str] = []
+    for k in range(1, MANHUATOP_PROBE_CAP + 1):
+        ok, refused = one(k)
+        if refused:
+            log.info("manhuatop: the image host refused the probe at img-%d", k)
+            return urls if len(urls) >= 3 else []
+        if not ok:
             break
-        if r.status_code != 200:
-            misses += 1
-            if misses >= 2:
-                break
-            continue
-        misses = 0
-        urls.append(u)
+        urls.append(MANHUATOP_CDN.format(series=series, n=number, k=k))
+    if len(urls) >= 3:
+        try:
+            _count_cache_path(cfg, key).write_text(json.dumps({"count": len(urls), "series": series}))
+        except Exception:
+            pass
+        log.info("manhuatop: %d page(s) found for chapter %s", len(urls), number)
     return urls
 
 
