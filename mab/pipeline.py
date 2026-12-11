@@ -1085,9 +1085,15 @@ def _take_pale_residue(img, orig, box, passes=6, dark=6, min_px=12):
         return img, 0, 0
     src = a_o[y0:y1, x0:x1]
     bh, bw = src.shape
-    # the lettering the box started with, and only that: a mark that runs off the
-    # box, or that is too tall or too wide to be a letter, is the drawing
-    ink0 = src < 175
+    # The lettering the box started with, and only that: a mark that runs off the
+    # box, or that is too tall or too wide to be a letter, is the drawing.
+    # Measured against the paper beside it and not against a fixed level, because
+    # the pale English this pass exists for sits five to fifteen grey levels off
+    # the paper: chapter 24 page 10's lower ellipse is 240 grey letters on 254
+    # paper, and the erase's own ink test, forty levels of contrast, never saw
+    # them at all. That is why they survived the wipe untouched.
+    _paper0 = ndimage.percentile_filter(src.astype(np.int16), 80, size=31)
+    ink0 = (src < _paper0 - 5) & (_paper0 > 150)
     lab, n = ndimage.label(ink0)
     keep = np.zeros_like(ink0)
     if n:
