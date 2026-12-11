@@ -424,6 +424,15 @@ def fetch_chapter(url: str, cfg) -> Chapter:
     notes: list[str] = []
 
     urls = pick_pages(collect_candidates(html, url))
+    log.info("page %s: %d chars of html, %d image url(s) in the markup", url, len(html), len(urls))
+
+    if len(urls) < 3:
+        # Many readers keep the page list in a script, as escaped JSON, so there is
+        # no <img> tag to find. Unescape it and read the urls out of the text.
+        loose = _images_in_text(html.replace("\\/", "/"))
+        if len(loose) >= 3:
+            urls = loose
+            notes.append("read the page list out of the page script")
 
     if len(urls) < 3:
         # maybe this is a series page, or the reader is one click away
