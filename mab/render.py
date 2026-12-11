@@ -807,19 +807,14 @@ def draw_arabic(
             if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:
                 _og = _o[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
                 _cg = _c[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
-                # the paper beside each pixel on the untouched page: a median
-                # over every fourth pixel, a sixteenth of the work of a full
-                # median, and a stroke still cannot vote for itself
-                _p4 = _ndi.median_filter(_og[::4, ::4], size=4)
-                _paper = np.repeat(np.repeat(_p4, 4, axis=0), 4, axis=1)
-                _paper = _paper[:_og.shape[0], :_og.shape[1]]
-                if _paper.shape != _og.shape:
-                    _paper = np.pad(
-                        _paper,
-                        ((0, _og.shape[0] - _paper.shape[0]),
-                         (0, _og.shape[1] - _paper.shape[1])), mode="edge")
-                _left = ((np.abs(_og - _paper) >= INK_OFF_PX)
-                         & (np.abs(_cg - _paper) >= INK_OFF_PX))
+                # a pixel dark in both is a stroke of the original lettering
+                # the erase did not take. Measuring ink against the paper beside
+                # it was tried here and cost more than it gave: on the four test
+                # pages it took the run from three balloons lettered to one,
+                # because shading and art left inside the window read as ink.
+                # The plain dark-in-both count is the measure that already read
+                # clean across a whole chapter, so it is the one kept.
+                _left = (_og < 120) & (_cg < 120)
                 # No boundary test. Tried and reverted the same night: excluding
                 # marks that touch the balloon contour or the box edge dropped
                 # real lettering, because the draw box is fitted to the line and
