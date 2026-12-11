@@ -31,9 +31,6 @@ FLOOR_PX = 40
 # line keeps its English, which is worse to read than Arabic and far better
 # than Arabic on top of English.
 LETTER_KEEP_PX = 400
-# how far a pixel has to sit from the paper beside it to be a stroke of ink
-# rather than the paper itself, a wash or a gradient (the eraser's own measure)
-INK_OFF_PX = 25
 HAS_RAQM = features.check("raqm")
 try:  # optional: only needed on Pillow builds without libraqm
     import arabic_reshaper
@@ -585,7 +582,6 @@ def draw_arabic(
     font_path: str,
     bg: tuple[int, int, int],
     region: tuple[int, int, int, int] | None = None,
-    guard_box: tuple[int, int, int, int] | None = None,
     number: int = 0,
     ceiling: tuple[int, int, int, int] | None = None,
     orig_arr=None,
@@ -773,59 +769,16 @@ def draw_arabic(
     if orig_arr is not None:
         # Nothing is painted over English that is still there. Measured inside
         # the rectangle this draw is about to fill, against the untouched page:
-        # a pixel that is ink in both is a stroke of the original lettering, and
-        # the Arabic would be laid on top of it. Two shapes are not lettering
-        # and are not counted:
-        #   - a mark that is not ink at all. Ink is measured against the paper
-        #     beside it, the way the eraser measures it, so a smooth panel, a
-        #     gradient, hair or skin falls out (a flat region is the paper at
-        #     its own level, whichever level that is, light bubble or dark box).
-        # The paper test is a shape test on the untouched page, not a location
-        # test: ink on the balloon's paper still counts wherever it sits in the
-        # box, so English that survived the erase is still refused.
+        # a pixel dark in both is a stroke of the original lettering, and the
+        # Arabic would be laid on top of it.
         try:
-            from scipy import ndimage as _ndi
             _o = np.asarray(orig_arr)
-            if _o.ndim > 2:
-                _o = _o[:, :, :3].mean(axis=2)
             _c = np.asarray(img.convert("L"))
-            # The balloon, not the strip the Arabic was fitted into. A line box
-            # is fitted to one line, so a three-line balloon lettered line by
-            # line handed the guard a strip along the bottom to measure and it
-            # passed a draw that landed on the line above ("HOW DO YOU LIKE
-            # THAT, MY COLLEAGUE?" on chapter 24 page 18). guard_box is the union
-            # of every line box in the balloon, grown four pixels by the caller,
-            # and the draw box is always inside the measured window.
-            # The balloon's detected region was tried first and refused every
-            # balloon on the four test pages (0 of 47 lettered): it is drawn
-            # generously and holds the art around the bubble, so the window read
-            # as English. The union of the line boxes is tight around lettering.
-            _gx0, _gy0, _gx1, _gy1 = int(x0), int(y0), int(x1), int(y1)
-            if guard_box is not None:
-                _gx0 = min(_gx0, int(guard_box[0]))
-                _gy0 = min(_gy0, int(guard_box[1]))
-                _gx1 = max(_gx1, int(guard_box[2]))
-                _gy1 = max(_gy1, int(guard_box[3]))
-            _sx0, _sy0 = max(0, _gx0), max(0, _gy0)
-            _sx1, _sy1 = min(_c.shape[1], _gx1), min(_c.shape[0], _gy1)
+            _sx0, _sy0 = max(0, int(x0)), max(0, int(y0))
+            _sx1, _sy1 = min(_c.shape[1], int(x1)), min(_c.shape[0], int(y1))
             if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:
-                _og = _o[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
-                _cg = _c[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
-                # a pixel dark in both is a stroke of the original lettering
-                # the erase did not take. Measuring ink against the paper beside
-                # it was tried here and cost more than it gave: on the four test
-                # pages it took the run from three balloons lettered to one,
-                # because shading and art left inside the window read as ink.
-                # The plain dark-in-both count is the measure that already read
-                # clean across a whole chapter, so it is the one kept.
-                _left = (_og < 120) & (_cg < 120)
-                # No boundary test. Tried and reverted the same night: excluding
-                # marks that touch the balloon contour or the box edge dropped
-                # real lettering, because the draw box is fitted to the line and
-                # the line's own strokes reach its edge. On chapter 24 page 18
-                # that painted Arabic over "HOW DO YOU LIKE THAT, MY COLLEAGUE?"
-                # and the guard passed it (9818 px called outline). The count is
-                # every ink stroke in the window, wherever it sits in the window.
+                _left = ((_o[_sy0:_sy1, _sx0:_sx1] < 120)
+                         & (_c[_sy0:_sy1, _sx0:_sx1] < 120))
                 _n = int(_left.sum())
                 if _n > LETTER_KEEP_PX:
                     log.warning("p%d: %d px of english still inside the box %s, "
