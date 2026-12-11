@@ -6,6 +6,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from PIL import Image
 
@@ -23,6 +24,44 @@ class Page:
     height: int
 
 
+# Raw-bytes proxies, tried in this order when the image host refuses us directly.
+# Each one is attempted once; the first that hands back real image bytes wins.
+IMAGE_PROXIES = (
+    ("allorigins", "https://api.allorigins.win/raw?url={q}"),
+    ("codetabs", "https://api.codetabs.com/v1/proxy?quest={q}"),
+    ("corsproxy", "https://corsproxy.io/?{q}"),
+)
+
+
+def _decode(content: bytes) -> Image.Image | None:
+    """Return the image in these bytes, or None when they are not an image."""
+    try:
+        im = Image.open(io.BytesIO(content))
+        im.load()
+        return im.convert("RGB")
+    except Exception:  # noqa: BLE001 - a proxy error page is simply not an image
+        return None
+
+
+def _via_proxy(url: str, cfg) -> Image.Image:
+    """Fetch the same bytes through a proxy that returns the file itself."""
+    q = quote(url, safe="")
+    session = make_session(cfg)
+    last = None
+    for name, template in IMAGE_PROXIES:
+        try:
+            r = session.get(template.format(q=q), timeout=cfg.request_timeout)
+            im = _decode(r.content) if r.status_code == 200 and r.content else None
+            if im is not None:
+                log.info("page image came through the %s proxy (%d bytes)", name, len(r.content))
+                return im
+            last = f"{name}: HTTP {r.status_code}, {len(r.content or b'')} bytes, not an image"
+        except Exception as exc:  # noqa: BLE001 - keep trying the other proxies
+            last = f"{name}: {exc}"
+        log.info("page image proxy failed - %s", last)
+    raise FetchError(f"every image proxy failed: {last}")
+
+
 def _download_one(url: str, cfg, referer: str | None) -> Image.Image:
     session = make_session(cfg)
     if referer:
@@ -34,12 +73,18 @@ def _download_one(url: str, cfg, referer: str | None) -> Image.Image:
             if r.status_code != 200 or not r.content:
                 last = FetchError(f"HTTP {r.status_code} for {url}")
                 continue
-            im = Image.open(io.BytesIO(r.content))
-            im.load()
-            return im.convert("RGB")
+            im = _decode(r.content)
+            if im is None:
+                last = FetchError(f"not an image for {url}")
+                continue
+            return im
         except Exception as exc:  # noqa: BLE001 - any network or decode problem is retried
             last = exc
-    raise FetchError(f"could not download page image: {last}")
+    log.info("direct page image failed (%s); trying the byte proxies", last)
+    try:
+        return _via_proxy(url, cfg)
+    except FetchError as exc:
+        raise FetchError(f"could not download page image: {exc}")
 
 
 # one page at a time, for callers that cannot hold a whole chapter in memory
