@@ -1337,6 +1337,53 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         blocks = keep
         if not blocks:
             return img
+    # A balloon whose text the OCR read as two lines kept its English, every
+    # time: the one-block-one-bubble guard refused the wipe because the
+    # balloon's other line sat inside the region, so the erase ran over one line
+    # and the gate counted the other line's letters inside that line's box as
+    # English that survived, and the balloon was given back its English. Of the
+    # 16 balloons chapter 24 left in English, 15 were this shape. The lines of
+    # one balloon are joined here, before the translation is asked for, so the
+    # erase, the fit and the Arabic all work on the balloon's own area.
+    # The join is geometric on purpose: two balloons that the detector merged
+    # into one region sit side by side or far apart, and their lines do not
+    # stack with the overlap and the small gap a wrapped line has.
+    if (bubbles and orig is not None and cfg.provider != "none" and not force
+            and len(blocks) > 1):
+        _by_region: dict = {}
+        for _b in blocks:
+            _r = _region_of(_b.box, bubbles)
+            if _r is not None:
+                _by_region.setdefault(tuple(_r), []).append(_b)
+        _joined_away: set = set()
+        for _lines in _by_region.values():
+            if len(_lines) < 2:
+                continue
+            _lines.sort(key=lambda b: (b.y0, b.x0))
+            _take = [_lines[0]]
+            for _b in _lines[1:]:
+                _prev = _take[-1]
+                _ov = min(_prev.x1, _b.x1) - max(_prev.x0, _b.x0)
+                _narrow = max(1, min(_prev.x1 - _prev.x0, _b.x1 - _b.x0))
+                _tall = max(1, max(_prev.y1 - _prev.y0, _b.y1 - _b.y0))
+                if _ov >= 0.6 * _narrow and (_b.y0 - _prev.y1) <= 1.2 * _tall:
+                    _take.append(_b)
+                else:
+                    break
+            if len(_take) < 2:
+                continue
+            _lead = _take[0]
+            _lead.text = " ".join((b.text or "").strip() for b in _take).strip()
+            _lead.x0 = min(b.x0 for b in _take)
+            _lead.y0 = min(b.y0 for b in _take)
+            _lead.x1 = max(b.x1 for b in _take)
+            _lead.y1 = max(b.y1 for b in _take)
+            for _b in _take[1:]:
+                _joined_away.add(id(_b))
+            log.info("p%d: joined %d lines of one balloon into one line for the wipe: %r",
+                     number, len(_take), (_lead.text or "")[:80])
+        if _joined_away:
+            blocks = [b for b in blocks if id(b) not in _joined_away]
     texts = []
     for b in blocks:
         fixed = _SOURCE_FIXES.get((number, (b.text or "").strip().lower().rstrip(".!~? ")))
