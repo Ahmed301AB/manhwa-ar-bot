@@ -2112,6 +2112,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     keep = np.zeros_like(ink)
     _rejected: list = []
     _letter_h: list = []
+    _edge_skipped: list = []
     for rid in range(1, n + 1):
         sl = objs[rid - 1]
         if sl is None:
@@ -2120,6 +2121,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
         w = sl[1].stop - sl[1].start
         # a mark that runs off the crop is art or the bubble's outline
         if sl[0].start <= 0 or sl[1].start <= 0 or sl[0].stop >= bh or sl[1].stop >= bw:
+            _edge_skipped.append((sl[0].stop - sl[0].start, sl[1].stop - sl[1].start))
             continue
         # a letter is small; a fold, a guard rail or a tyre is not
         if h > 0.9 * bh or w > 0.9 * bw or h < 2:
@@ -2138,6 +2140,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     # line's own OCR box: the box is where the English is known to be, so a
     # decoration that happens to be paper-backed and line-height fails that last
     # test.
+    _took = 0
     if _rejected and _letter_h:
         _line_h = float(np.median(_letter_h))
         _ref_box = text_box or box
@@ -2170,8 +2173,13 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
             if int((lab[iy0:iy1, ix0:ix1] == rid).sum()) < 0.6 * tot:
                 continue
             keep[sl] |= (lab[sl] == rid)
+            _took += 1
             log.info("erase: took a joined mark %dx%d px inside the line's box at %s",
                      h, sl[1].stop - sl[1].start, (x0, y0, x1, y1))
+    if _edge_skipped or _rejected:
+        log.info("erase at %s: %d letter-height marks kept, %d too big, %d off the "
+                 "crop, %d joined marks taken",
+                 (x0, y0, x1, y1), len(_letter_h), len(_rejected), len(_edge_skipped), _took)
     if int(keep.sum()) < 12:
         return None
     if dark_ground:
