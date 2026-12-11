@@ -301,6 +301,13 @@ class _Coalescer:
 
 
 _ARABIC_CH = re.compile(r"[\u0621-\u064A]")
+_AR_DIGITS = re.compile(r"[\u0660-\u0669\u06F0-\u06F9]")
+_AR2ASCII = {ord(a): str(i) for i, a in enumerate("\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")}
+_AR2ASCII.update({ord(a): str(i) for i, a in enumerate("\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9")})
+
+
+def _to_ascii_digits(t: str) -> str:
+    return (t or "").translate(_AR2ASCII)
 _LATIN_IN = re.compile(r"[A-Za-z]")
 _LONE_AR = re.compile(r"(?:^|\s)([\u0621-\u064A]{1,2})(?=\s|$)")
 # words that are meant to stand alone: "يا ساموراي تشان" is not a broken line
@@ -351,6 +358,13 @@ def reject_reason(src: str, dst: str) -> str:
             if tri in seen3:
                 return "a phrase repeated inside the line"
             seen3.add(tri)
+    # a number that is not the source's number, in pieces or out of place, is
+    # not that number: chapter 40 p11 read "V0 ..." and came back as "0 ... 7!"
+    if _AR_DIGITS.search(dst) or re.search(r"\d", dst):
+        src_nums = re.findall(r"\d+", _to_ascii_digits(src))
+        dst_nums = re.findall(r"\d+", _to_ascii_digits(dst))
+        if src_nums != dst_nums:
+            return "the numbers do not match the source (%r vs %r)" % (dst_nums, src_nums)
     # a short token standing alone is only suspicious in a line that came back
     # shorter than the source: "مع" alone is a translation of "with"
     if dw < sw:

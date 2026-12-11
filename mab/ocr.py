@@ -639,6 +639,41 @@ def dedupe_quads(blocks: list["Block"]) -> list["Block"]:
     return kept
 
 
+_DIGITS = re.compile(r"^[0-9]+$")
+
+
+def glue_digits(blocks: list["Block"]) -> list["Block"]:
+    """A number split into pieces is one number.
+
+    The OCR read "70" as two pieces on one row, and the balloon came out as
+    "0 ... 7!": the number shredded and out of order. Digit-only quads that sit
+    on one row are glued back together, in reading order, before translation.
+    """
+    out: list["Block"] = []
+    for b in sorted(blocks, key=lambda x: (x.y0, x.x0)):
+        if _DIGITS.match((b.text or "").strip()):
+            twin = None
+            for k in out:
+                if _DIGITS.match((k.text or "").strip()):
+                    cy_a = (b.y0 + b.y1) / 2.0
+                    cy_b = (k.y0 + k.y1) / 2.0
+                    if abs(cy_a - cy_b) <= 0.6 * max(1, min(b.h, k.h)):
+                        twin = k
+                        break
+            if twin is not None:
+                left, right = (b, twin) if b.x0 < twin.x0 else (twin, b)
+                twin.lines = [left.text.strip() + right.text.strip()]
+                twin.x0 = min(twin.x0, b.x0)
+                twin.x1 = max(twin.x1, b.x1)
+                twin.words = left.words + right.words
+                log.info("glued a split number %r + %r into %r",
+                         left.text, right.text, twin.lines[0])
+                continue
+        out.append(b)
+    out.sort(key=lambda b: (b.y0, b.x0))
+    return out
+
+
 def find_blocks(image: Image.Image, cfg) -> list[Block]:
     key = _blocks_key(image, cfg)
     hit = _BLOCK_CACHE.get(key)
@@ -658,7 +693,7 @@ def find_blocks(image: Image.Image, cfg) -> list[Block]:
     if quads:
         blocks = [b for b in (_ocr_quad(image, q, cfg) for q in quads) if b is not None]
         if blocks:
-            blocks = merge_stacked(merge_same_row(dedupe_quads(blocks)))
+            blocks = merge_stacked(merge_same_row(glue_digits(dedupe_quads(blocks))))
             blocks.sort(key=lambda b: (b.y0, b.x0))
             blocks = blocks[: cfg.max_blocks_per_page]
             _BLOCK_CACHE[key] = _freeze(blocks)
