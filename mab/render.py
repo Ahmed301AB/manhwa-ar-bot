@@ -779,12 +779,9 @@ def draw_arabic(
         #     beside it, the way the eraser measures it, so a smooth panel, a
         #     gradient, hair or skin falls out (a flat region is the paper at
         #     its own level, whichever level that is, light bubble or dark box).
-        #   - a mark that runs into the balloon's own contour or the edge of the
-        #     box. That is the outline, or the drawing running through it.
-        #     Lettering inside a balloon never touches either.
-        # Both are shape tests on the untouched page, not a location test: ink
-        # on the balloon's paper and away from its boundary still counts, so
-        # English that survived the erase is still refused, which is the point.
+        # The paper test is a shape test on the untouched page, not a location
+        # test: ink on the balloon's paper still counts wherever it sits in the
+        # box, so English that survived the erase is still refused.
         try:
             from scipy import ndimage as _ndi
             _o = np.asarray(orig_arr)
@@ -802,38 +799,19 @@ def draw_arabic(
                 _left = ((np.abs(_og - _paper) >= INK_OFF_PX)
                          & (np.abs(_cg - _paper) >= INK_OFF_PX))
                 _raw = int(_left.sum())
-                # the boundary: the balloon's contour when its interior was
-                # found, and always the edge of the box
-                _bound = np.zeros(_left.shape, bool)
-                _bound[0, :] = True
-                _bound[-1, :] = True
-                _bound[:, 0] = True
-                _bound[:, -1] = True
-                if _closed is not None:
-                    _mx0, _my0, _m = _closed[0], _closed[1], _closed[2]
-                    _px0, _py0 = max(_sx0, _mx0), max(_sy0, _my0)
-                    _px1 = min(_sx1, _mx0 + _m.shape[1])
-                    _py1 = min(_sy1, _my0 + _m.shape[0])
-                    if _px1 > _px0 and _py1 > _py0:
-                        _msk = np.zeros(_left.shape, bool)
-                        _msk[_py0 - _sy0:_py1 - _sy0, _px0 - _sx0:_px1 - _sx0] = _m[
-                            _py0 - _my0:_py1 - _my0, _px0 - _mx0:_px1 - _mx0]
-                        _bound |= _msk & ~_ndi.binary_erosion(_msk, iterations=3)
-                _lab, _k = _ndi.label(_left, structure=np.ones((3, 3), bool))
-                if _k:
-                    _hit = np.zeros(_k + 1, bool)
-                    _hit[np.unique(_lab[_bound & _left])] = True
-                    _hit[0] = False
-                    _left = _left & ~_hit[_lab]
-                _n = int(_left.sum())
+                # No boundary test. Tried and reverted the same night: excluding
+                # marks that touch the balloon contour or the box edge dropped
+                # real lettering, because the draw box is fitted to the line and
+                # the line's own strokes reach its edge. On chapter 24 page 18
+                # that painted Arabic over "HOW DO YOU LIKE THAT, MY COLLEAGUE?"
+                # and the guard passed it (9818 px called outline). The count is
+                # every ink stroke in the box, wherever it sits in the box.
+                _n = _raw
                 if _n > LETTER_KEEP_PX:
                     log.warning("p%d: %d px of english still inside the box %s, "
                                 "left as drawn: %r", number, _n,
                                 (_sx0, _sy0, _sx1, _sy1), text[:40])
                     return False
-                if _raw > LETTER_KEEP_PX >= _n:
-                    log.info("p%d: %d px on the outline or the drawing only, "
-                             "lettered: %r", number, _raw, text[:40])
         except Exception:  # noqa: BLE001 - a failed measurement must not eat the draw
             pass
     y = y0 + max(0, (box_h - need_h) // 2)
