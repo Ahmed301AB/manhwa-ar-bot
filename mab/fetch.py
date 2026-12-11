@@ -485,9 +485,23 @@ def page_title(html: str) -> str:
 
 def fetch_chapter(url: str, cfg) -> Chapter:
     session = make_session(cfg)
+    notes: list[str] = []
+
+    # Some sites keep the pages behind a sign-in but leave their image host open
+    # and predictable. Ask the host itself and never touch the HTML.
+    from .sites import probe_pages
+
+    probed = probe_pages(url, cfg, session)
+    if len(probed) >= 3:
+        notes.append("read the page list straight from the image host")
+        title = urlparse(url).path.strip("/").split("/")[-2].replace("-", " ").title()
+        log.info("page %s: %d image(s) read from the image host, no page fetched",
+                 url, len(probed))
+        return Chapter(url=url, title=title, image_urls=probed[: cfg.max_pages],
+                       site=urlparse(url).netloc, notes=notes)
+
     html = get_html(url, cfg, session)
     title = page_title(html)
-    notes: list[str] = []
 
     urls = pick_pages(collect_candidates(html, url))
     log.info("page %s: %d chars of html, %d image url(s) in the markup", url, len(html), len(urls))
