@@ -1145,7 +1145,7 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
 
 
 def _residue_pass(img, orig, region, number):
-    """Erase the last of the English a letter erase left inside one balloon.
+    """Erase the last of the English a letter erase left inside one line's box.
 
     The gate counts letter-shaped ink still dark in both images, and a few
     percent of it survives a letter walk: the rim of a stroke on a JPEG-ed
@@ -1155,8 +1155,10 @@ def _residue_pass(img, orig, region, number):
     worked came out in English anyway. The survivors inside the balloon are
     erased here, before the balloon is judged, under the same guards the gate
     uses: letter-sized, sitting on paper, dark in both images, inside the
-    balloon. Nothing outside the balloon is touched, so a neighbouring balloon,
-    the outline and the art are out of reach.
+    balloon. The region is the line's own OCR box grown a few pixels, never the
+    whole balloon: the leftovers are the original letters, so they sit inside
+    that box, and a scrub that reached the rest of the balloon would sooner or
+    later take shading, a highlight or a small drawing with it.
     """
     from scipy import ndimage
 
@@ -1166,7 +1168,7 @@ def _residue_pass(img, orig, region, number):
     a = np.asarray(img.convert("L")).astype(np.int16)
     H, W = a.shape
     x0, y0, x1, y1 = [int(v) for v in region]
-    x0, y0, x1, y1 = max(0, x0 + 4), max(0, y0 + 4), min(W, x1 - 4), min(H, y1 - 4)
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
     if x1 - x0 < 12 or y1 - y0 < 12:
         return img, 0
     cur = a[y0:y1, x0:x1]
@@ -1181,29 +1183,35 @@ def _residue_pass(img, orig, region, number):
     objs = ndimage.find_objects(lab)
     arr = np.array(img)
     killed = 0
+    seen = big = offpaper = 0
     for rid in range(1, n + 1):
         if sizes[rid] < 20:
             continue
         sl = objs[rid - 1]
         if sl is None:
             continue
+        seen += 1
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
         if hh > 90 or ww > 300:
+            big += 1
             continue
-        py0, py1 = max(0, sl[0].start - 8), min(src.shape[0], sl[0].stop + 8)
-        px0, px1 = max(0, sl[1].start - 8), min(src.shape[1], sl[1].stop + 8)
+        _pad = max(6, hh // 2)
+        py0, py1 = max(0, sl[0].start - _pad), min(src.shape[0], sl[0].stop + _pad)
+        px0, px1 = max(0, sl[1].start - _pad), min(src.shape[1], sl[1].stop + _pad)
         win = src[py0:py1, px0:px1]
         if win.size == 0 or float((win > 175).mean()) < 0.55:
+            offpaper += 1
             continue
         m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
         light = win[win > 175]
         colour = int(np.median(light)) if light.size else 245
         arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
         killed += 1
+    if seen:
+        log.info("p%d: residue check near %s: %d marks, %d too big, %d off paper, "
+                 "%d erased", number, region, seen, big, offpaper, killed)
     if killed:
         img = Image.fromarray(arr)
-        log.info("p%d: erased %d leftover marks the wipe had missed in the balloon %s",
-                 number, killed, region)
     return img, killed
 
 
@@ -1690,8 +1698,16 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 if _inner is not None:
                     # the gate counts what is still dark in both images, and a
                     # few percent of rims was enough for it to give the balloon
-                    # back its English; the survivors go before it is judged
-                    _clean, _killed = _residue_pass(covered[0], orig, _inner, number)
+                    # back its English; the survivors go before it is judged.
+                    # Only the line's own OCR box, grown a few pixels: the
+                    # leftovers are the original letters and they are inside
+                    # that box by definition, while a scrub of the whole balloon
+                    # would eventually eat shading or a small drawing and the
+                    # gate would pass it.
+                    _gx, _gy = 4, 4
+                    _gbox = (max(0, blk.x0 - _gx), max(0, blk.y0 - _gy),
+                             min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
+                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number)
                     if _killed:
                         covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
