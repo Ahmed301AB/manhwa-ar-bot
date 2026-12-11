@@ -1888,22 +1888,23 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
 
     _boxes = [_ink_box(j[0]) for j in jobs]
 
-    def _adjacent(a, b) -> bool:
-        ix = min(a[2], b[2]) - max(a[0], b[0])
-        if ix <= 0 or ix < 0.3 * min(a[2] - a[0], b[2] - b[0]):
-            return False
-        gap = max(0, max(a[1], b[1]) - min(a[3], b[3]))
-        return gap <= int(0.6 * max(a[3] - a[1], b[3] - b[1]))
-
+    # A balloon is one region: every line whose block sits inside the same
+    # bubble belongs to that balloon, and its window is the union of their word
+    # boxes. Grouping by region is what keeps the window on the balloon. Chaining
+    # touching neighbours instead ran the window up the whole page (one p1 window
+    # came out 1174 x 5734 px) and measured the art, so every balloon kept its
+    # English and nothing was lettered.
+    _keys = [_region_of(j[0].box, bubbles) for j in jobs]
     _window: list = []
-    for _i, _b0 in enumerate(_boxes):
-        _u = list(_b0)
-        for _j, _b1 in enumerate(_boxes):
-            if _i != _j and _adjacent(_b0, _b1):
-                _u[0] = min(_u[0], _b1[0])
-                _u[1] = min(_u[1], _b1[1])
-                _u[2] = max(_u[2], _b1[2])
-                _u[3] = max(_u[3], _b1[3])
+    for _i, _k in enumerate(_keys):
+        _u = list(_boxes[_i])
+        if _k is not None:
+            for _j, _k2 in enumerate(_keys):
+                if _j != _i and _k2 == _k:
+                    _u[0] = min(_u[0], _boxes[_j][0])
+                    _u[1] = min(_u[1], _boxes[_j][1])
+                    _u[2] = max(_u[2], _boxes[_j][2])
+                    _u[3] = max(_u[3], _boxes[_j][3])
         _window.append((_u[0] - 4, _u[1] - 4, _u[2] + 4, _u[3] + 4))
     _orig_g = _gray(orig)
     _left_px = [render.english_px(_orig_g, img, _w) for _w in _window]
