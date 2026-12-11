@@ -311,6 +311,10 @@ class Translator:
         # why the last line went untranslated, in the engine's own words: a
         # reader of the chapter's note deserves the reason, not only the count
         self.last_reason: str = ""
+        # how many times a failed chunk may be halved in one run: a chapter of
+        # 200 lines must not turn a dead chain into two thousand single calls
+        self._split_calls: int = 0
+        self._split_budget: int = int(os.environ.get("TRANSLATE_SPLIT_BUDGET", "120") or 120)
         self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
         self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE + "\n\nWrite plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks)."
@@ -1370,7 +1374,14 @@ class Translator:
                 except Exception as exc:  # noqa: BLE001
                     log.warning("translation failed for %d line(s): %s", len(chunk), exc)
                 if translated is None:
-                    if len(chunk) > 1:
+                    # Splitting is for a reply that came back unusable, not for a
+                    # chain that is down: with every pool retired, ten lines
+                    # halved to one would spend the chapter's minutes on calls
+                    # that cannot answer. The retry budget is capped per run for
+                    # the same reason.
+                    if (len(chunk) > 1 and not self._is_down()
+                            and self._split_calls < self._split_budget):
+                        self._split_calls += 1
                         mid = len(chunk) // 2
                         queue[:0] = [chunk[:mid], chunk[mid:]]
                         continue
