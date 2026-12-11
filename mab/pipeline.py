@@ -1984,20 +1984,20 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                                 "it does not hold the block" if not _holds
                                 else "it holds %d other line(s)" % len(_inside),
                                 (blk.text or "")[:40])
-                elif ((_rx1 - _rx0) * (_ry1 - _ry0) <= 6 * _own
-                      and (blk.y1 - blk.y0) >= 0.45 * max(1, _ry1 - _ry0)):
+                elif False:  # the wipe never grows to the bubble any more
                     blk.x0, blk.y0 = min(blk.x0, _rx0 + 4), min(blk.y0, _ry0 + 4)
                     blk.x1, blk.y1 = max(blk.x1, _rx1 - 4), max(blk.y1, _ry1 - 4)
                     log.info("p%d: block grown to its bubble %s for the wipe",
                              number, (blk.x0, blk.y0, blk.x1, blk.y1))
                 else:
-                    # a block that covers one row of a tall balloon is one row of
-                    # a sentence: growing the wipe to the whole bubble erased the
-                    # rows nobody translated (chapter 40 p8 lost "we've arrived
-                    # at Takeuchi Pharmaceutical" and kept only the second half).
-                    # The wipe stays on the block; the rest keeps its English.
-                    log.info("p%d: block is one row of a taller bubble %s, wipe kept "
-                             "on the block: %r", number, _reg, (blk.text or "")[:40])
+                    # The wipe covers the quads that produced text and nothing
+                    # else. Growing it to the bubble erased rows nobody read
+                    # (chapter 40 p8 kept "when you get to ... go to the
+                    # basement" and lost the rest of the sentence), and a bubble
+                    # with English left in it is fine where a sentence with a
+                    # hole is not.
+                    log.info("p%d: wipe kept on the block's own quads, not the bubble "
+                             "%s: %r", number, _reg, (blk.text or "")[:40])
         covered = None
         _erased = False
         if orig is not None and cfg.provider != "none" and in_bubble and bubbles:
