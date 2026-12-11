@@ -20,6 +20,12 @@ FLOOR_RATIO = 0.55
 # Arabic entirely: a purely absolute floor refused twelve lines on chapter 24
 # that had been lettered at 11 to 37 px all along.
 FLOOR_PX = 40
+# The hard floor, in page pixels: no Arabic is drawn smaller than this, whatever
+# the ratio or the squeeze paths work out. A block that would come out under it
+# keeps its English and the balloon is left as drawn - a 6 px smear is not a
+# translation, and shrinking to fit is what produced the grey lettering on
+# chapter 24 (pages 10, 13, 16, 18, 19, 23).
+FLOOR_MIN_PX = 14
 # How much English may still be on the page under the rectangle the Arabic is
 # about to be painted into, in pixels of lettering dark in both the untouched
 # page and the page as it stands. The draw box is grown to the bubble's paper
@@ -803,6 +809,7 @@ def draw_arabic(
     # absolute floor stops a huge English from demanding more than a reader needs.
     absolute = max(8, int(round(FLOOR_PX * img.width / 800.0)))
     floor = min(int(FLOOR_RATIO * en_h), absolute) if en_h >= 12 else 0
+    floor = max(floor, FLOOR_MIN_PX)
     if en_h >= 12 and floor <= font.size < FLOOR_RATIO * en_h:
         # under the ratio but at or above the absolute cap: the line is lettered
         # because the cap says a bigger English does not need a bigger Arabic.
