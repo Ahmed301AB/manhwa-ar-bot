@@ -194,6 +194,23 @@ def _via_reader(url: str, cfg) -> str:
     return ""
 
 
+# anything that looks like a chapter image, wherever the text came from
+_TEXT_IMAGE = re.compile(r"https?://[^\s\"'<>()\[\]]+?\.(?:jpe?g|png|webp)(?:\?[^\s\"'<>()\[\]]*)?", re.I)
+_TEXT_JUNK = re.compile(r"logo|avatar|favicon|banner|sprite|icon|placeholder|/ads?/", re.I)
+
+
+def _images_in_text(text: str) -> list[str]:
+    """Every image URL in a page read as text, in the order it appears."""
+    found: list[str] = []
+    for m in _TEXT_IMAGE.finditer(text):
+        u = m.group(0)
+        if _TEXT_JUNK.search(u):
+            continue
+        if u not in found:
+            found.append(u)
+    return found
+
+
 # ------------------------------------------------------------------- extraction
 
 
@@ -419,6 +436,9 @@ def fetch_chapter(url: str, cfg) -> Chapter:
             from .sites import site_fallback
 
             urls = site_fallback(url, text, cfg, session)
+            if not urls:
+                # No hint for this host: read the images straight out of the text.
+                urls = _images_in_text(text)
             if urls:
                 notes.append("the page came through a reader proxy, not from the site")
 
