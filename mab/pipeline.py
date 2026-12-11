@@ -1941,6 +1941,19 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         _paints = [jobs[_i][4] for _i in _members]
         _back = (min(_p[0] for _p in _paints), min(_p[1] for _p in _paints),
                  max(_p[2] for _p in _paints), max(_p[3] for _p in _paints))
+        # the guard box: the union of this balloon's word boxes, grown a few
+        # pixels. It holds lettering and paper only, so the invariant is asked
+        # about English and never about the balloon's outline or the art in it.
+        _g = []
+        for _i in _members:
+            _ws = getattr(jobs[_i][0], "words", None) or ()
+            if _ws:
+                _g.append((min(int(w.x0) for w in _ws), min(int(w.y0) for w in _ws),
+                           max(int(w.x1) for w in _ws), max(int(w.y1) for w in _ws)))
+            else:
+                _g.append(tuple(int(v) for v in jobs[_i][0].box))
+        _guard = (min(_b[0] for _b in _g) - 4, min(_b[1] for _b in _g) - 4,
+                  max(_b[2] for _b in _g) + 4, max(_b[3] for _b in _g) + 4)
         _ar = " ".join(jobs[_i][1].strip() for _i in _members)
         log.info("draw p%d balloon %s, %d line(s) -> %r", number, _key, len(_members), _ar[:90])
         _box = _clip_to_bubble(_box, bubbles)
@@ -1948,7 +1961,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                  number, _back, _box, img.width, img.height)
         if render.draw_arabic(img, _box, _ar, cfg.font_path, jobs[_members[0]][3],
                               region=_region_of(_box, bubbles), number=number,
-                              ceiling=_ceil, orig_arr=_gray(orig)):
+                              ceiling=_ceil, orig_arr=_gray(orig), guard_box=_guard):
             rep.translated += len(_members)
             drawn.append(_box)
             for _i in _members:

@@ -608,8 +608,16 @@ def draw_arabic(
     number: int = 0,
     ceiling: tuple[int, int, int, int] | None = None,
     orig_arr=None,
+    guard_box: tuple[int, int, int, int] | None = None,
 ) -> bool:
-    """Draw `text` centred inside `box`. False when it could not be made to fit."""
+    """Draw `text` centred inside `box`. False when it could not be made to fit.
+
+    `box` is where the letters go and may be as large as the balloon's paper.
+    `guard_box` is the tight union of the balloon's word boxes and is the only
+    thing the "is any English still here" guard is ever measured on: it holds
+    lettering and paper, never the balloon's outline or the art inside it, and
+    it must never grow to the balloon.
+    """
     x0, y0, x1, y1 = box
     box_w, box_h = x1 - x0, y1 - y0
     text = sanitize(text)
@@ -814,8 +822,14 @@ def draw_arabic(
         try:
             _o = np.asarray(orig_arr)
             _c = np.asarray(img.convert("L"))
-            _sx0, _sy0 = max(0, int(x0)), max(0, int(y0))
-            _sx1, _sy1 = min(_c.shape[1], int(x1)), min(_c.shape[0], int(y1))
+            # the guard box, not the draw box: a box wide enough to fit the
+            # block counts the balloon's own outline and the art inside it as
+            # English and refuses every balloon (31270 px on one page 23
+            # balloon). This box holds lettering and paper only.
+            _gx0, _gy0, _gx1, _gy1 = (guard_box if guard_box is not None
+                                      else (x0, y0, x1, y1))
+            _sx0, _sy0 = max(0, int(_gx0)), max(0, int(_gy0))
+            _sx1, _sy1 = min(_c.shape[1], int(_gx1)), min(_c.shape[0], int(_gy1))
             if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:
                 _left = ((_o[_sy0:_sy1, _sx0:_sx1] < 120)
                          & (_c[_sy0:_sy1, _sx0:_sx1] < 120))
