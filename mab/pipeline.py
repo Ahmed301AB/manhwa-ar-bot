@@ -1421,6 +1421,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     _t1 = time.time()
     arabic = translator.translate(texts)
     for _i, _b in enumerate(blocks):
+        # the block's own box before the wipe grows it to its bubble: the guard
+        # asks whether English is still in the lettering's own area, and a box
+        # grown to the balloon carries the outline and the art with it
+        _b.pre_wipe_box = tuple(int(v) for v in _b.box)
         _held = _PREDRAWN.pop((number, tuple(_b.box)), None)
         if _held:
             arabic[_i] = _held
@@ -1947,7 +1951,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # the block's own OCR box, in page coordinates: the word boxes are
         # relative to the OCR crop, not to the page, and a guard box built from
         # them landed on the artwork and refused every balloon
-        _g = [tuple(int(v) for v in jobs[_i][0].box) for _i in _members]
+        _g = [tuple(int(v) for v in getattr(jobs[_i][0], "pre_wipe_box",
+                                            jobs[_i][0].box)) for _i in _members]
         _guard = (min(_b[0] for _b in _g) - 4, min(_b[1] for _b in _g) - 4,
                   max(_b[2] for _b in _g) + 4, max(_b[3] for _b in _g) + 4)
         _ar = " ".join(jobs[_i][1].strip() for _i in _members)
