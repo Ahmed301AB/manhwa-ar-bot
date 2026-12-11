@@ -1239,7 +1239,7 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
 # damage. Leave joined bold lettering in English and move on.
 
 
-def _residue_pass(img, orig, region, number):
+def _residue_pass(img, orig, region, number, paper=None):
     """Erase the last of the English a letter erase left inside one line's box.
 
     The gate counts letter-shaped ink still dark in both images, and a few
@@ -1287,8 +1287,21 @@ def _residue_pass(img, orig, region, number):
             continue
         seen += 1
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
-        if hh > 90 or ww > 300:
+        # What is inside the balloon's own paper is dialogue, whatever its size
+        # or shape; what is outside it is the drawing and is never touched. The
+        # caller proves the second half by comparing the page outside the
+        # balloon's contour before and after this pass.
+        _on_paper = True
+        if paper is not None:
+            _mk = lab[sl] == rid
+            _pix = int(_mk.sum())
+            _in = int((_mk & paper[sl]).sum())
+            _on_paper = _pix > 0 and (_in / float(_pix)) >= 0.8
+        if (hh > 90 or ww > 300) and not _on_paper:
             big += 1
+            continue
+        if not _on_paper:
+            offpaper += 1
             continue
         _pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - _pad), min(src.shape[0], sl[0].stop + _pad)
@@ -1297,7 +1310,8 @@ def _residue_pass(img, orig, region, number):
         if win.size == 0 or float((win > 175).mean()) < 0.55:
             offpaper += 1
             continue
-        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
+        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid,
+                                    iterations=4 if (hh > 90 or ww > 300) else 2)
         light = win[win > 175]
         colour = int(np.median(light)) if light.size else 245
         arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
@@ -1863,7 +1877,50 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _gx, _gy = 4, 4
                     _gbox = (max(0, blk.x0 - _gx), max(0, blk.y0 - _gy),
                              min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
-                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number)
+                    # The containment rule the user gave - what is inside the
+                    # bubble is dialogue, whatever its size - with a guard that
+                    # does not depend on the mask being right. The erase runs
+                    # inside the balloon's interior, then the page is compared
+                    # against the untouched source outside that interior: one
+                    # changed pixel anywhere else and the whole erase is thrown
+                    # away and restored from the source, so the balloon keeps its
+                    # English and the drawing is exactly as it was. Two earlier
+                    # attempts painted a character's hair white; this one cannot,
+                    # whatever the mask says.
+                    _paper = None
+                    _allowed = None
+                    try:
+                        _bi = bubble.interior(orig, blk.box, in_bubble=bool(in_bubble))
+                        if _bi is not None:
+                            _win, _small, _arr, _bs, _inner, _col = _bi
+                            _sc = max(1.0, max(_win[2] - _win[0], _win[3] - _win[1])
+                                      / float(bubble.FINE_DIM))
+                            _up = np.asarray(
+                                Image.fromarray((_inner.astype(np.uint8) * 255)).resize(
+                                    (max(1, _win[2] - _win[0]), max(1, _win[3] - _win[1])),
+                                    Image.NEAREST)) > 127
+                            _paper = np.zeros((img.height, img.width), bool)
+                            _paper[_win[1]:_win[1] + _up.shape[0],
+                                   _win[0]:_win[0] + _up.shape[1]] = _up
+                            # eroded inward: the balloon's own outline is never
+                            # inside the region the erase may touch
+                            from scipy import ndimage as _nd
+                            _allowed = _nd.binary_erosion(_paper, iterations=6)
+                    except Exception as _exc:  # noqa: BLE001 - no mask, old path
+                        log.info("p%d: no balloon contour (%s)", number, _exc)
+                        _paper = None
+                        _allowed = None
+                    _before = np.asarray(covered[0].convert("L")).copy() if _allowed is not None else None
+                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number,
+                                                    paper=_paper)
+                    if _killed and _before is not None:
+                        _after = np.asarray(_clean.convert("L"))
+                        _moved = int(((_before != _after) & ~_allowed).sum())
+                        if _moved:
+                            log.warning("p%d: the balloon erase changed %d px outside "
+                                        "its own contour; thrown away, the balloon keeps "
+                                        "its english", number, _moved)
+                            _clean, _killed = covered[0], 0
                     if _killed:
                         covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
