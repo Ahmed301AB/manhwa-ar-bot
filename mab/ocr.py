@@ -462,6 +462,22 @@ def _edit_distance(a: str, b: str, cap: int = 3) -> int:
     return prev[-1]
 
 
+_NUMERICISH = re.compile(r"^[0-9OoIlVv|]+$")
+_LOOKALIKE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1",
+                            "V": "7", "v": "7"})
+
+
+def _numericish(tok: str) -> bool:
+    """A token that is digits, or the letters OCR confuses with digits."""
+    return bool(tok) and bool(_NUMERICISH.match(tok)) and any(ch.isdigit() for ch in tok)
+
+
+def _clean_number(tok: str):
+    """The token as digits, or None when it is not a number."""
+    mapped = tok.translate(_LOOKALIKE)
+    return mapped if mapped.isdigit() else None
+
+
 def _ocr_quad(image: Image.Image, quad, cfg, scale: float = 2.0):
     """One detected line quad, read on its own.
 
@@ -497,6 +513,33 @@ def _ocr_quad(image: Image.Image, quad, cfg, scale: float = 2.0):
     text = " ".join(w.text for w in words).strip()
     if not text:
         return None
+    # A number read as "V0" or split into pieces is a number read at the wrong
+    # size. The quad's own crop is re-read at 3x and the high-resolution read
+    # wins whenever it comes back as clean digits: chapter 40 p11 sent
+    # "V0 JAPANESE COCKROACHES NORMALLY ALSO FAT HUMANS 7" and the balloon came
+    # out with a 0 at one end and a 7 at the other.
+    toks = text.split()
+    if any(_numericish(t) for t in (toks[:1] + toks[-1:])):
+        try:
+            big = image.crop((ax0, ay0, ax1, ay1)).convert("RGB")
+            big = big.resize((max(1, int(big.width * 3.0)), max(1, int(big.height * 3.0))),
+                             Image.LANCZOS)
+            hi = " ".join(w.text for w in sorted(_run_tsv(big, psm=7), key=lambda w: w.x0)).strip()
+        except Exception:  # noqa: BLE001 - the 2x read still stands
+            hi = ""
+        hi_toks = hi.split()
+        if hi_toks:
+            fixed = list(toks)
+            for j, tok in enumerate(toks):
+                if not _numericish(tok):
+                    continue
+                # the same slot in the high-resolution read
+                cand = hi_toks[j] if j < len(hi_toks) else ""
+                num = _clean_number(cand) if cand else None
+                if num:
+                    fixed[j] = num
+                    log.info("number read again at 3x: %r -> %r", tok, num)
+            text = " ".join(fixed).strip()
     return Block(lines=[text], x0=x0, y0=y0, x1=x1, y1=y1,
                  conf=sum(w.conf for w in words) / len(words), words=words)
 
