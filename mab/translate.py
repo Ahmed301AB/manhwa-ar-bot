@@ -140,16 +140,51 @@ def _clean(text: str) -> str:
     return text
 
 
+def _first_array(raw: str) -> str:
+    """The first complete JSON array in a reply, whatever is wrapped around it.
+
+    A model that writes a sentence before its array, or closes it with a fence,
+    is answering, not failing: the old parser took everything from the first
+    bracket to the last one, so a reply with a second array or a trailing note
+    parsed as nothing and ten translated lines were thrown away.
+    """
+    start = raw.find("[")
+    while start != -1:
+        depth = 0
+        in_str = False
+        esc = False
+        for i in range(start, len(raw)):
+            ch = raw[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    return raw[start : i + 1]
+        start = raw.find("[", start + 1)
+    return ""
+
+
 def _parse_array(raw: str, expected: int) -> list[str] | None:
     raw = _clean(raw)
-    for candidate in (raw, raw[raw.find("[") : raw.rfind("]") + 1] if "[" in raw else ""):
+    for candidate in (raw, _first_array(raw)):
         if not candidate:
             continue
         try:
             val = json.loads(candidate)
         except json.JSONDecodeError:
             continue
-        if isinstance(val, list) and len(val) == expected:
+        if isinstance(val, list) and val and len(val) <= expected:
             out: list[str] = []
             for v in val:
                 if isinstance(v, str):
@@ -164,6 +199,10 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
                         out.append("")
                 else:
                     out.append("")
+            # a short array is a truncated reply, not a failed one: the lines it
+            # did answer are kept and the rest are left for the split retry
+            while len(out) < expected:
+                out.append("")
             return out
     # last resort: one line per item
     lines = [ln.strip(' -"') for ln in raw.splitlines() if ln.strip()]
@@ -944,7 +983,8 @@ class Translator:
             try:
                 # a 4-line batch answers in 5 to 30 s; 120 s of silence is a hung
                 # call, and four of them cost the slice of chapter 25 ten lines
-                r = self._sess.post(url, headers=headers, json=body, timeout=60)
+                r = self._sess.post(url, headers=headers, json=body,
+                                    timeout=float(getattr(prov, "timeout", 60.0) or 60.0))
             except requests.exceptions.Timeout:
                 tmo = locals().get("tmo", 0) + 1
                 log.warning("%s read timed out (%d), asking again", prov.name, tmo)
@@ -974,7 +1014,8 @@ class Translator:
                 if parsed:
                     return parsed
                 last = f"{prov.name} did not return a usable JSON array"
-                log.warning("%s: no usable JSON array", prov.name)
+                log.warning("%s: no usable JSON array for %d line(s); reply was: %r",
+                            prov.name, len(texts), (raw or "")[:400])
                 break
             if r.status_code in (401, 403):
                 raise RuntimeError(
@@ -1307,60 +1348,61 @@ class Translator:
         # long, and a truncated reply is a page with no Arabic on it
         step = max(1, min(20, int(getattr(self.pool_spec, "batch", 20) or 20)))
         for start in range(0, len(todo), step):
-            chunk = todo[start : start + step]
-            lines = [t for _, t in chunk]
+            first = todo[start : start + step]
+            lines = [t for _, t in first]
             # keep each request small
             while sum(len(x) for x in lines) > MAX_CHARS and len(lines) > 1:
                 lines = lines[: len(lines) // 2]
-            chunk = chunk[: len(lines)]
-            payload = self._context_payload(chunk, texts)
-            translated = None
-            try:
-                if translated is None:
-                    translated = self._ask_shared(payload)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("translation failed for %d lines: %s", len(lines), exc)
-                # a second engine keeps the Arabic fluent instead of literal
-                # Pollinations is out of the fallback chain on purpose: it is
-                # free-limited to one reply every 45 seconds per IP, and on
-                # chapter 25 a handful of truncated cloudflare replies turned into
-                # 36 waits of fifteen seconds that ate most of the job's 45 minutes
-                # while covering 12 lines. The plain machine pass below is slower
-                # in quality but costs seconds, not minutes.
-                if self.pool == "gemini":
-                    log.warning("asking each of %d lines on its own", len(lines))
-                    self._recover_alone(chunk, result, texts)
-                    continue
-            if translated is None:
-                # a plain machine translation beats leaving English in the bubble
+            # A chunk that comes back unusable is halved and asked again, down to
+            # a single line. A reply that runs into the output cap is truncated
+            # mid-array, and the smaller the request the likelier a whole array
+            # comes back: groq answered chapter 38 with two to twenty-eight
+            # completion tokens on every ten-line batch and with a complete array
+            # on a one-line one. One line at a time is slow, and slow is what a
+            # translated line costs against an English one.
+            queue: list[list[tuple[int, str]]] = [first[: len(lines)]]
+            while queue:
+                chunk = queue.pop(0)
+                payload = self._context_payload(chunk, texts)
+                translated = None
                 try:
-                    translated = self._google_free([t for _, t in chunk])
-                    self.fallback_used += len(lines)
-                except Exception as exc2:  # noqa: BLE001
-                    log.warning("fallback translation also failed: %s", exc2)
-                    if self.pool == "gemini":
-                        self._recover_alone(chunk, result, texts)
+                    translated = self._ask_shared(payload)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("translation failed for %d line(s): %s", len(chunk), exc)
+                if translated is None:
+                    if len(chunk) > 1:
+                        mid = len(chunk) // 2
+                        queue[:0] = [chunk[:mid], chunk[mid:]]
                         continue
-                    for i, t in chunk:
+                    # a plain machine translation beats leaving English in the
+                    # bubble. Pollinations is out of the chain on purpose: one
+                    # reply per 45 seconds per IP cost chapter 25 most of its
+                    # 45 minutes for twelve lines.
+                    try:
+                        translated = self._google_free([t for _, t in chunk])
+                        self.fallback_used += len(chunk)
+                    except Exception as exc2:  # noqa: BLE001
+                        log.warning("fallback translation also failed: %s", exc2)
+                        i, t = chunk[0]
                         result[i] = t
                         if t not in self.untranslated:
                             self.untranslated.append(t)
-                    continue
-            for (i, src), dst in zip(chunk, translated):
-                dst = dst.strip() or src
-                if not _ARABIC.search(dst) and _LATIN_WORD.search(src):
-                    # the model handed the English back: one plain machine pass
-                    # beats leaving an English bubble in an Arabic chapter
-                    try:
-                        alt = self._google_free([src])[0].strip()
-                        if _ARABIC.search(alt):
-                            dst = alt
-                            self.fallback_used += 1
-                    except Exception as exc:  # noqa: BLE001 - keep the echo if this fails
-                        log.warning("second try for %r failed: %s", src[:40], exc)
-                result[i] = dst
-                self.cache[self._key(src)] = dst
-            self._save_cache()
-            if self.pool in ("gemini", "pollinations", "openai"):
-                time.sleep(float(os.environ.get("TRANSLATE_PAUSE", "0.4")))
+                        continue
+                for (i, src), dst in zip(chunk, translated):
+                    dst = (dst or "").strip() or src
+                    if not _ARABIC.search(dst) and _LATIN_WORD.search(src):
+                        # the model handed the English back: one plain machine
+                        # pass beats leaving an English bubble in an Arabic chapter
+                        try:
+                            alt = self._google_free([src])[0].strip()
+                            if _ARABIC.search(alt):
+                                dst = alt
+                                self.fallback_used += 1
+                        except Exception as exc:  # noqa: BLE001 - keep the echo
+                            log.warning("second try for %r failed: %s", src[:40], exc)
+                    result[i] = dst
+                    self.cache[self._key(src)] = dst
+                self._save_cache()
+                if self.pool in ("gemini", "pollinations", "openai"):
+                    time.sleep(float(os.environ.get("TRANSLATE_PAUSE", "0.4")))
         return result

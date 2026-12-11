@@ -35,6 +35,7 @@ class Provider:
     rpm: int = 12                 # calls a minute, this provider alone
     batch: int = 40               # most lines one request may carry
     max_tokens: int = 4096        # output cap sent with each request, 0 to omit
+    timeout: float = 60.0         # read timeout for one request, in seconds
     headers: dict = field(default_factory=dict)
 
     @property
@@ -97,8 +98,13 @@ PROVIDERS: dict[str, Provider] = {
         model=_env("CLOUDFLARE2_MODEL", _env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it")),
         key_env="CLOUDFLARE2_API_KEY",
         rpm=int(_env("TRANSLATE_RPM", "60") or 60),
-        batch=10,
+        # this account never answered on chapter 38: five turns, three read
+        # timeouts in a row, and the pool was dropped having done nothing. Its
+        # endpoint is slower than the first account's, so it gets a longer read
+        # and a smaller request instead of being retired for the chapter
+        batch=6,
         max_tokens=8192,
+        timeout=float(_env("CLOUDFLARE2_TIMEOUT", "150") or 150),
     ),
   "groq": Provider(
     name="groq",

@@ -4259,18 +4259,22 @@ def run(
             log.warning("fast page: %d line(s) left untranslated and the chapter ships anyway",
                         len(missed))
         if missed and not fast_page():
-            raise TranslationUnavailable(
-                f"{len(missed)} bubble line(s) could not be translated: "
-                + " | ".join(t[:60] for t in missed[:5])
-            )
+            # His standing rule: a chapter ships with whatever was done plus a
+            # note saying what is missing. Refusing to build the PDF left him
+            # with nothing at all on a day the free chain ran dry, which is
+            # worse than a chapter with some English in it and an honest count.
+            log.warning("%d line(s) could not be translated; the chapter ships "
+                        "with them in English and the note says so", len(missed))
         left = [t for t in rep.leftover_english]
         allowed = int(os.environ.get("MAX_LEFTOVER_LINES", "3") or 3)
         if len(left) > allowed and not fast_page():
             pages = sorted({t.split(":")[0] for t in left})
-            raise TranslationUnavailable(
-                f"{len(left)} line(s) still in English on {len(pages)} page(s) "
-                f"({', '.join(pages[:12])}): " + " | ".join(t[:50] for t in left[:4])
-            )
+            # same rule: ship it and say it, never withhold the chapter
+            log.warning("%d line(s) still in English on %d page(s) (%s); the "
+                        "chapter ships with the count in its note",
+                        len(left), len(pages), ", ".join(pages[:12]))
+            rep.notes.append(
+                f"{len(left)} سطر إنجليزي لسه باين في الفصل ({', '.join(pages[:12])})")
         elif len(left) > allowed:
             # PAGE_FAST: the chapter ships with what it has. The lines that are
             # still English are named in the report and in the note that goes out
