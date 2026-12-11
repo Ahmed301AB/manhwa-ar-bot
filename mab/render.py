@@ -31,6 +31,9 @@ FLOOR_PX = 40
 # line keeps its English, which is worse to read than Arabic and far better
 # than Arabic on top of English.
 LETTER_KEEP_PX = 400
+# how far a pixel has to sit from the paper beside it to be a stroke of ink
+# rather than the paper itself, a wash or a gradient (the eraser's own measure)
+INK_OFF_PX = 25
 HAS_RAQM = features.check("raqm")
 try:  # optional: only needed on Pillow builds without libraqm
     import arabic_reshaper
@@ -769,22 +772,68 @@ def draw_arabic(
     if orig_arr is not None:
         # Nothing is painted over English that is still there. Measured inside
         # the rectangle this draw is about to fill, against the untouched page:
-        # a pixel dark in both is a stroke of the original lettering, and the
-        # Arabic would be laid on top of it.
+        # a pixel that is ink in both is a stroke of the original lettering, and
+        # the Arabic would be laid on top of it. Two shapes are not lettering
+        # and are not counted:
+        #   - a mark that is not ink at all. Ink is measured against the paper
+        #     beside it, the way the eraser measures it, so a smooth panel, a
+        #     gradient, hair or skin falls out (a flat region is the paper at
+        #     its own level, whichever level that is, light bubble or dark box).
+        #   - a mark that runs into the balloon's own contour or the edge of the
+        #     box. That is the outline, or the drawing running through it.
+        #     Lettering inside a balloon never touches either.
+        # Both are shape tests on the untouched page, not a location test: ink
+        # on the balloon's paper and away from its boundary still counts, so
+        # English that survived the erase is still refused, which is the point.
         try:
+            from scipy import ndimage as _ndi
             _o = np.asarray(orig_arr)
+            if _o.ndim > 2:
+                _o = _o[:, :, :3].mean(axis=2)
             _c = np.asarray(img.convert("L"))
             _sx0, _sy0 = max(0, int(x0)), max(0, int(y0))
             _sx1, _sy1 = min(_c.shape[1], int(x1)), min(_c.shape[0], int(y1))
             if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:
-                _left = ((_o[_sy0:_sy1, _sx0:_sx1] < 120)
-                         & (_c[_sy0:_sy1, _sx0:_sx1] < 120))
+                _og = _o[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
+                _cg = _c[_sy0:_sy1, _sx0:_sx1].astype(np.int16)
+                # the paper beside each pixel, on the untouched page, with a
+                # window wide enough that a stroke cannot vote for itself
+                _paper = _ndi.median_filter(_og, size=15)
+                _left = ((np.abs(_og - _paper) >= INK_OFF_PX)
+                         & (np.abs(_cg - _paper) >= INK_OFF_PX))
+                _raw = int(_left.sum())
+                # the boundary: the balloon's contour when its interior was
+                # found, and always the edge of the box
+                _bound = np.zeros(_left.shape, bool)
+                _bound[0, :] = True
+                _bound[-1, :] = True
+                _bound[:, 0] = True
+                _bound[:, -1] = True
+                if _closed is not None:
+                    _mx0, _my0, _m = _closed[0], _closed[1], _closed[2]
+                    _px0, _py0 = max(_sx0, _mx0), max(_sy0, _my0)
+                    _px1 = min(_sx1, _mx0 + _m.shape[1])
+                    _py1 = min(_sy1, _my0 + _m.shape[0])
+                    if _px1 > _px0 and _py1 > _py0:
+                        _msk = np.zeros(_left.shape, bool)
+                        _msk[_py0 - _sy0:_py1 - _sy0, _px0 - _sx0:_px1 - _sx0] = _m[
+                            _py0 - _my0:_py1 - _my0, _px0 - _mx0:_px1 - _mx0]
+                        _bound |= _msk & ~_ndi.binary_erosion(_msk, iterations=3)
+                _lab, _k = _ndi.label(_left, structure=np.ones((3, 3), bool))
+                if _k:
+                    _hit = np.zeros(_k + 1, bool)
+                    _hit[np.unique(_lab[_bound & _left])] = True
+                    _hit[0] = False
+                    _left = _left & ~_hit[_lab]
                 _n = int(_left.sum())
                 if _n > LETTER_KEEP_PX:
                     log.warning("p%d: %d px of english still inside the box %s, "
                                 "left as drawn: %r", number, _n,
                                 (_sx0, _sy0, _sx1, _sy1), text[:40])
                     return False
+                if _raw > LETTER_KEEP_PX >= _n:
+                    log.info("p%d: %d px on the outline or the drawing only, "
+                             "lettered: %r", number, _raw, text[:40])
         except Exception:  # noqa: BLE001 - a failed measurement must not eat the draw
             pass
     y = y0 + max(0, (box_h - need_h) // 2)
