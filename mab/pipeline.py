@@ -1245,6 +1245,84 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
 # damage. Leave joined bold lettering in English and move on.
 
 
+def _otsu(vals: np.ndarray) -> int:
+    """The threshold that best splits a grey crop into two classes."""
+    hist, _ = np.histogram(vals, bins=256, range=(0, 256))
+    total = float(vals.size)
+    if total <= 0:
+        return 128
+    sum_all = float((np.arange(256) * hist).sum())
+    sum_b = 0.0
+    w_b = 0.0
+    best = -1.0
+    thr = 128
+    for i in range(256):
+        w_b += float(hist[i])
+        if w_b <= 0:
+            continue
+        w_f = total - w_b
+        if w_f <= 0:
+            break
+        sum_b += i * float(hist[i])
+        m_b = sum_b / w_b
+        m_f = (sum_all - sum_b) / w_f
+        var = w_b * w_f * (m_b - m_f) ** 2
+        if var > best:
+            best = var
+            thr = i
+    return thr
+
+
+def _erase_quad_ink(img, orig, quad, grow=3):
+    """Erase the strokes inside the line's own OCR quad, and nothing else.
+
+    The balloon is never allowed to authorise an erase. Every region-based
+    attempt tonight failed the same way: the region was the balloon's paper, the
+    balloon's contour or the block's box grown to the balloon, and on chapter 38
+    page 2 all three of those include a character's hair, so a white patch was
+    painted over a person. Twice. Projects that survive real artwork do it the
+    other way round: the strokes are the thing erased, the balloon only places
+    the new text.
+
+    Inside the quad: grey, Otsu to split strokes from paper, grow the strokes by
+    a few pixels to take their anti-aliased rim, and fill with the paper colour
+    measured beside them. Bold joined lettering needs no special case, because a
+    joined line is still made of strokes. The hair is not inside any text quad,
+    so it cannot be reached whatever any mask says.
+
+    Returns (image, pixels filled).
+    """
+    from scipy import ndimage
+
+    a = np.asarray(img.convert("L")).astype(np.int16)
+    H, W = a.shape
+    x0, y0, x1, y1 = [int(v) for v in quad]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return img, 0
+    crop = a[y0:y1, x0:x1]
+    paper = float(np.median(crop))
+    thr = _otsu(crop.astype(np.uint8))
+    if paper >= 110:
+        strokes = (crop < thr) & (crop < paper - 25)
+    else:
+        strokes = (crop > thr) & (crop > paper + 25)
+    if int(strokes.sum()) < 20:
+        return img, 0
+    m = ndimage.binary_dilation(strokes, iterations=max(1, int(grow)))
+    m &= (crop < paper - 10) if paper >= 110 else (crop > paper + 10)
+    if int(m.sum()) < 20:
+        return img, 0
+    arr = np.array(img)
+    patch = arr[y0:y1, x0:x1]
+    light = crop[~m]
+    colour = int(np.median(light)) if light.size else int(paper)
+    patch[m] = colour
+    arr[y0:y1, x0:x1] = patch
+    return Image.fromarray(arr), int(m.sum())
+
+
 def _residue_pass(img, orig, region, number):
     """Erase the last of the English a letter erase left inside one line's box.
 
@@ -1869,7 +1947,15 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _gx, _gy = 4, 4
                     _gbox = (max(0, blk.x0 - _gx), max(0, blk.y0 - _gy),
                              min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
-                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number)
+                    # The strokes inside the line's own quad, and nothing else.
+                    _quad = tuple(getattr(blk, "pre_wipe_box", None) or blk.box)
+                    _clean, _killed = _erase_quad_ink(covered[0], orig, _quad)
+                    if _killed:
+                        log.info("p%d: erased %d px of strokes inside the line quad %s",
+                                 number, _killed, _quad)
+                    _clean2, _killed2 = _residue_pass(_clean, orig, _gbox, number)
+                    if _killed2:
+                        _clean, _killed = _clean2, _killed + _killed2
                     if _killed:
                         covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
