@@ -1132,13 +1132,20 @@ def _take_pale_residue(img, orig, box, passes=6, dark=5, min_px=12):
         # the paper beside the pixel, at the ninetieth percentile of a wide
         # window: an eightieth of a narrow one sat inside the ghost itself and
         # called the ghost paper, so the fill put the ghost back
-        paper = ndimage.percentile_filter(cur.astype(np.int16), 90, size=41)
+        paper = ndimage.percentile_filter(cur.astype(np.int16), 50, size=61)
         return cur, paper, int((_ghost(cur, paper)).sum())
 
     def _ghost(cur, paper):
-        # pale, not strong: five levels off the paper is the faintest the eye
-        # catches under an Arabic line, sixty down is drawing and is never taken
-        return zone & (paper > 150) & (cur < paper - dark) & (cur > paper - 60)
+        # Pale in either direction, and not strong in either. Darker than the
+        # paper by five levels is the ghost of a stroke; brighter by five is the
+        # white outline the scanlation draws around its lettering, which is
+        # invisible on a white bubble and stands out as pale letters on the grey
+        # wash these balloons carry (chapter 24 page 10). Sixty levels away is
+        # drawing, or the Arabic already drawn for an earlier block, and is never
+        # taken.
+        _off = cur - paper
+        return (zone & (paper > 150)
+                & (np.abs(_off) >= dark) & (np.abs(_off) <= 60))
 
     prev = None
     stuck = 0
