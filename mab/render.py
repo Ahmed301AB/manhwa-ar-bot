@@ -754,11 +754,12 @@ def draw_arabic(
         # it put the Arabic on the bubble's own outline and past it onto the
         # panel (chapter 24 page 10, "سآخذها إن كانت عقارات، ولكن...").
         grown = _safe_rect(win, (x0, y0, x1, y1), lim) if region else (x0, y0, x1, y1)
-        if _closed is None and grown != (x0, y0, x1, y1):
-            # With no closed outline there is no balloon interior to trust: the
-            # light area is the page around a spiky bubble, and growing into it
-            # ran the Arabic past the spikes (chapter 40 p11). The box may only
-            # grow a little past the letters it replaces.
+        if grown != (x0, y0, x1, y1):
+            # The light area can be the page around a spiky bubble as easily as
+            # the bubble itself, and the interior mask bleeds out through the
+            # spikes: growing into either ran the Arabic past the ring on chapter
+            # 40 p11. The box may only grow a little past the letters it
+            # replaces, which by definition fitted inside the bubble.
             _cx = (x0 + x1) / 2.0
             _cy = (y0 + y1) / 2.0
             _hw = max(1.0, (x1 - x0) * 0.58)

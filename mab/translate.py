@@ -1479,11 +1479,18 @@ class Translator:
         for i, t in enumerate(texts):
             key = self._key(t)
             if key in self.cache:
-                result[i] = self.cache[key]
+                # a cached line that today's rules would reject is a miss: the
+                # cache kept the shredded number from before the guard existed
+                if reject_reason(t, self.cache[key]):
+                    log.info("cached line rejected by the guard, asking again: %r", t[:40])
+                    del self.cache[key]
+                else:
+                    result[i] = self.cache[key]
             elif not t.strip():
                 result[i] = ""
             else:
                 todo.append((i, t))
+        todo = [(i, t) for i, t in todo if not result[i]]
 
         # one request never carries more lines than the provider is known to
         # answer inside its output cap: cloudflare truncated every reply that ran
