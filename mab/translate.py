@@ -393,6 +393,12 @@ class Translator:
         # timeout, a malformed reply) benches it at the back of the queue
         self._spent = set()
         self._dropped = set()
+        # A dry day must cost a couple of minutes, not the chapter's whole
+        # budget: once this passes, no pool is asked again and the lines that
+        # are still English ship with the count in the note.
+        self._translate_deadline = time.time() + float(
+            os.environ.get("TRANSLATE_TIME_BUDGET_S", "600") or 600)
+        self.dead_pools: list[str] = []
         self._strikes: dict[str, int] = {}
         self._benched_until: dict[str, float] = {}
         # set once every page has been drawn: a call that fails after that has
@@ -447,6 +453,17 @@ class Translator:
         self.last_reason = f"{pool}: {reason}".strip(": ") or f"{pool}: out of quota"
         return self._advance()
 
+    def _note_all_dead(self) -> None:
+        """Say once that every pool is spent, so the note can carry the reason."""
+        if getattr(self, "_dead_logged", False):
+            return
+        self._dead_logged = True
+        gone = sorted(self._spent | self._dropped)
+        self.dead_pools = gone
+        log.warning("every translate pool is spent (%d of %d: %s); shipping the "
+                    "chapter with its English lines and the count in the note",
+                    len(gone), len(self._chain), ", ".join(gone))
+
     def _bench(self, pool: str, reason: str = ""):
         """A stumble, not a death: the pool goes to the back of the queue.
 
@@ -491,6 +508,12 @@ class Translator:
         all waiting the shortest wait is paid here, once, instead of failing the
         batch.
         """
+        if time.time() > self._translate_deadline:
+            if not getattr(self, "_budget_logged", False):
+                self._budget_logged = True
+                log.warning("translate budget spent: no pool is asked again, the lines "
+                            "still in English ship with the count in the note")
+            return None
         while True:
             with self._pool_lock:
                 now = time.time()
@@ -507,6 +530,12 @@ class Translator:
                     if soonest is None or ready < soonest[0]:
                         soonest = (ready, i)
                 if soonest is None:
+                    self._note_all_dead()
+                    return None
+                # never sleep past the budget: a benched pool that comes back in
+                # two minutes is no use when the chapter has one minute left
+                if soonest[0] > self._translate_deadline:
+                    self._note_all_dead()
                     return None
                 wait = max(0.5, min(soonest[0] - now, 90.0))
                 self._pool = soonest[1]
@@ -751,7 +780,10 @@ class Translator:
                         # burned the whole pace budget on refusals: cool it for a
                         # quarter of an hour and spend the budget on the models
                         # that still answer. A burst refusal is a short wait.
-                        cool = max(delay, 420) if daily else min(max(delay, 20), 75)
+                        if daily:
+                            # the day's allowance is gone: retire the pool now
+                            raise PoolSpent(model, raw or "daily quota spent")
+                        cool = min(max(delay, 20), 75)
                         log.warning(
                             "gemini %s 429 (%s, asks for %ss, cooling %ss): %s",
                             model, "day" if daily else "burst", delay, int(cool),
@@ -1091,7 +1123,10 @@ class Translator:
                     f"Check {prov.key_env or 'the key'}."
                 )
             if r.status_code == 429:
-                if self._pool_spent(r) and self._another_pool():
+                # a spent day is not a burst: the pool leaves the run on the spot,
+                # with no cool-down and no retry, whether or not another pool is
+                # left (chapter 40's five-page test spent half an hour cycling)
+                if self._pool_spent(r):
                     raise PoolSpent(prov.name, r.text or "")
                 delay = self._retry_delay(r)
                 cool = max(delay, 20)
@@ -1402,8 +1437,14 @@ class Translator:
                 if t not in self.untranslated:
                     self.untranslated.append(t)
 
+    STUB_LINE = "هذا نص تجريبي لفحص الرسم فقط"
+
     def translate(self, texts: list[str]) -> list[str]:
         """Translate a list of lines, preserving order. Failures fall back to the English."""
+        if (self._provider or "").strip().lower() == "stub":
+            # Offline check of the drawing path: no model, no network, a fixed
+            # Arabic line in every balloon so the pages can be looked at.
+            return [self.STUB_LINE if (t or "").strip() else "" for t in texts]
         result = [""] * len(texts)
         todo: list[tuple[int, str]] = []
         for i, t in enumerate(texts):
