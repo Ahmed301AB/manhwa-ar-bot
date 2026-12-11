@@ -1346,6 +1346,10 @@ class Translator:
     def translate_alone(self, text: str) -> str:
         """Translate one line with nothing else in the request.
 
+        This is the second way a line reaches a model, so the same gate runs
+        here: a line whose numbers do not match its source, or that repeats a
+        phrase, is refused rather than drawn.
+
         The normal request shows the model the neighbouring lines, and it
         sometimes answers with a neighbour's meaning instead of this line's
         ("Is THAT FUCKER THE BOSS OF THE PEOPLE HERE?" came back as the next
