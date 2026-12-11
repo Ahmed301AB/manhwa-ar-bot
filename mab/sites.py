@@ -166,6 +166,7 @@ def probe_pages(url: str, cfg, session) -> list[str]:
         if key in low:
             try:
                 return fn(url, "", cfg, session)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - a probe that breaks must say so
+                log.warning("%s probe failed: %s: %s", key, type(exc).__name__, exc)
                 return []
     return []
