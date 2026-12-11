@@ -1049,6 +1049,104 @@ def _letter_ink(cur, src) -> int:
     return total
 
 
+def _take_pale_residue(img, orig, box, passes=4, dark=12, min_px=20):
+    """Take the pale English the wipe leaves behind, until the box is paper.
+
+    The erase marks ink against a fixed threshold, and the count that decides
+    whether a balloon may be lettered uses the same one, so a stroke that
+    survives at 170 grey on 250 grey paper is invisible to both and reads as a
+    grey ghost of the English under the Arabic. That ghost is what a reader sees
+    on chapter 24 pages 10, 13, 16, 18, 19 and 23.
+
+    Here the residue is measured against the paper beside it instead of a fixed
+    level: a pixel is residue when the untouched page had lettering there and the
+    page as it stands is still darker than the paper around it. Only marks that
+    are letter-shaped in the untouched page are taken, so a stroke of the drawing
+    that crosses the box is never painted out. Each pass fills the residue with
+    the paper beside it, and two passes that take nothing end the loop: the box
+    either comes back to paper, or it stays dirty and the balloon keeps its
+    English as drawn.
+
+    Only the block's own box is touched, never the balloon: nothing outside the
+    letters' box can be painted over.
+
+    Returns (image, residue left, lettering the box started with).
+    """
+    from scipy import ndimage
+
+    a_o = _gray(orig)
+    if a_o is None:
+        return img, 0, 0
+    W, H = img.size
+    x0, y0, x1, y1 = [int(v) for v in box]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return img, 0, 0
+    src = a_o[y0:y1, x0:x1]
+    bh, bw = src.shape
+    # the lettering the box started with, and only that: a mark that runs off the
+    # box, or that is too tall or too wide to be a letter, is the drawing
+    ink0 = src < 175
+    lab, n = ndimage.label(ink0)
+    keep = np.zeros_like(ink0)
+    if n:
+        objs = ndimage.find_objects(lab)
+        for rid in range(1, n + 1):
+            sl = objs[rid - 1]
+            if sl is None:
+                continue
+            h = sl[0].stop - sl[0].start
+            w = sl[1].stop - sl[1].start
+            if h < 2 or h > 0.9 * bh or w > 0.9 * bw:
+                continue
+            if (sl[0].start <= 0 or sl[1].start <= 0
+                    or sl[0].stop >= bh or sl[1].stop >= bw):
+                continue
+            if int((lab[sl] == rid).sum()) < 20:
+                continue
+            py0, py1 = max(0, sl[0].start - 6), min(bh, sl[0].stop + 6)
+            px0, px1 = max(0, sl[1].start - 6), min(bw, sl[1].stop + 6)
+            if float((src[py0:py1, px0:px1] > 175).mean()) < 0.6:
+                continue
+            keep[sl] |= lab[sl] == rid
+    was = int(keep.sum())
+    if was < 60:
+        return img, 0, was
+    # the letter and its own halo, two pixels out
+    zone = ndimage.binary_dilation(keep, iterations=2)
+
+    def _left_now(im):
+        cur = np.asarray(im.crop((x0, y0, x1, y1))).astype(np.int16).mean(axis=2)
+        paper = ndimage.percentile_filter(cur.astype(np.int16), 80, size=31)
+        return cur, paper, int((zone & (cur < paper - dark) & (paper > 150)).sum())
+
+    prev = None
+    stuck = 0
+    for _ in range(passes):
+        cur, paper, left = _left_now(img)
+        if left < min_px:
+            return img, left, was
+        if prev is not None and left > prev - max(min_px, int(0.2 * prev)):
+            stuck += 1
+            if stuck >= 2:
+                return img, left, was
+        else:
+            stuck = 0
+        prev = left
+        resid = zone & (cur < paper - dark) & (paper > 150)
+        fill = ndimage.median_filter(np.where(resid, paper, cur).astype(np.int16), size=15)
+        grow = ndimage.binary_dilation(resid, iterations=1)
+        patch = np.asarray(img.crop((x0, y0, x1, y1))).astype(np.int16).copy()
+        vals = np.clip(fill, 0, 255).astype(np.uint8)
+        patch[grow] = vals[grow][:, None]
+        out = img.copy()
+        out.paste(Image.fromarray(patch.astype(np.uint8)), (x0, y0))
+        img = out
+    _, _, left = _left_now(img)
+    return img, left, was
+
+
 def _survived_ink(img, orig, box, area=None) -> tuple[int, int]:
     """Letter-shaped ink inside the area the erase acted on.
 
@@ -1822,8 +1920,19 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 log.info("p%d: put back %d px of drawing the paint box cut", number, kept)
         # the erase is judged here, before any Arabic exists
         if orig is not None:
+            # the pale ghost first: ink that survived below the level the erase
+            # and this count both use is taken here, in the letters' own box,
+            # until the box is paper or two passes make no progress. Whatever
+            # will not clear counts as English still in the box, so the balloon
+            # keeps its English instead of being lettered over a ghost.
+            img, _pale, _pale_was = _take_pale_residue(img, orig, blk.box)
+            if _pale:
+                log.info("p%d: pale english left in the box at %s: %d px of %d",
+                         number, blk.box, _pale, _pale_was)
             _left, _was = _survived_ink(img, orig, blk.box, paint)
             _ratio = (_left / float(_was)) if _was >= 60 else 0.0
+            if _pale_was >= 60:
+                _ratio = max(_ratio, _pale / float(_pale_was))
             log.info("p%d: erase left %d of %d px of ink in the box at %s (%.0f%%)",
                      number, _left, _was, blk.box, 100 * _ratio)
             # a box the erase did not clear is dumped as two grids, the ink it
