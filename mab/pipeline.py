@@ -1234,7 +1234,13 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
 #      what fails: on chapter 38 page 2 the interior flood runs out of the bubble
 #      and over the light parts of the drawing, so the mask called a character's
 #      hair "paper" and a white patch was painted across it. Second time that hair
-#      went white. Closed for good.
+#      went white.
+#   5. containment in the eroded contour, with a proof: after the erase the page is
+#      compared against the source outside the contour and the erase is thrown
+#      away if anything moved there. The guard held - nothing outside the contour
+#      changed - and page 2's hair still moved, because the contour itself covers
+#      the hair. On artwork like this the bubble cannot be told from the drawing,
+#      so every rule that trusts it paints over a person. Closed for good.
 # A balloon left in English is a blemish; a white block over the drawing is
 # damage. Leave joined bold lettering in English and move on.
 
