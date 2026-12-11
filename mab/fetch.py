@@ -411,6 +411,18 @@ def fetch_chapter(url: str, cfg) -> Chapter:
             notes.append("used a site specific hint to find the pages")
 
     if len(urls) < 3:
+        # A challenge page answers 200 and holds no images, so a request that
+        # "succeeded" is not proof the page was read. Ask the reader proxy for
+        # the same URL and parse its text instead.
+        text = _via_reader(url, cfg)
+        if text:
+            from .sites import site_fallback
+
+            urls = site_fallback(url, text, cfg, session)
+            if urls:
+                notes.append("the page came through a reader proxy, not from the site")
+
+    if len(urls) < 3:
         raise FetchError(
             "could not find page images on that link. Send the reader page itself "
             "(the page where the chapter is displayed), or send the images to the bot."
