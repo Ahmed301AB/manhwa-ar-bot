@@ -1343,6 +1343,22 @@ class Translator:
             })
         return out
 
+    def _gate(self, src: str, out: str) -> str:
+        """The same refusal the batch path applies, for the other entries.
+
+        Every way a line can reach a model has to end here: the batch, the solo
+        call, the rescue and the recovery. A line whose numbers do not match its
+        source is not a translation of that line.
+        """
+        if not (out or "").strip():
+            return ""
+        why = reject_reason(src, out)
+        if why:
+            log.warning("line refused by the gate (%s), left as drawn: %r -> %r",
+                        why, (src or "")[:40], out[:40])
+            return ""
+        return out
+
     def translate_alone(self, text: str) -> str:
         """Translate one line with nothing else in the request.
 
@@ -1450,7 +1466,7 @@ class Translator:
                 except Exception as exc:  # noqa: BLE001 - next pool gets its turn
                     log.warning("rescue on %s failed for %r: %s", name, text[:40], exc)
                     continue
-                ar = (got[0] if got else "") or ""
+                ar = self._gate(text, (got[0] if got else "") or "")
                 if _ARABIC.search(ar):
                     self.cache[self._key(text)] = ar
                     self.fallback_used += 1
@@ -1497,6 +1513,7 @@ class Translator:
                 log.warning("batch retry failed: %s", exc)
             if got and len(got) == len(pending):
                 for (i, t), g in zip(pending, got):
+                    g = self._gate(t, g) if isinstance(g, str) else g
                     if isinstance(g, str) and _ARABIC.search(g):
                         result[i] = g
                         self.cache[self._key(t)] = g
