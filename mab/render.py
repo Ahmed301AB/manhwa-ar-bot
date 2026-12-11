@@ -353,6 +353,29 @@ def _enclosed_paper(orig_arr, box, region, pad: int = 30, inset: int = 4):
             return None
         idx = max(cand, key=lambda c: int(sizes[c]))
     m = ndimage.binary_fill_holes(lab == idx)
+    # The English inside the balloon cuts its paper into one band per line, and
+    # a flood from the centre finds one band: that band is the strip a three-line
+    # balloon was lettered into. Every band that shares the box's own area is the
+    # same balloon's paper, so they are taken together and the lettering between
+    # them is filled in.
+    _bx0 = max(0, int(box[0]) - ox)
+    _by0 = max(0, int(box[1]) - oy)
+    _bx1 = min(lab.shape[1], int(box[2]) - ox)
+    _by1 = min(lab.shape[0], int(box[3]) - oy)
+    if _bx1 - _bx0 > 4 and _by1 - _by0 > 4:
+        for _c in np.unique(lab[_by0:_by1, _bx0:_bx1]):
+            _c = int(_c)
+            if _c and _c != idx and _c not in outside:
+                m |= (lab == _c)
+        m = ndimage.binary_fill_holes(m)
+    # The bands are joined by their own edges, and one dark row between two of
+    # them can survive as a slot across the balloon; a rectangle inside the paper
+    # that has to hold the box's centre then shrinks to the band under it, which
+    # is the same strip by another route. Close the slots inside the balloon's
+    # own paper, where the background cannot be reached.
+    _kh = max(9, min(61, int(0.2 * max(1, int(box[3]) - int(box[1])))))
+    m = ndimage.binary_closing(m, structure=np.ones((_kh, 1)))
+    m = ndimage.binary_fill_holes(m)
     if int(m.sum()) < 3000:
         return None
     return ox, oy, ndimage.binary_erosion(m, iterations=max(1, inset))
@@ -700,6 +723,13 @@ def draw_arabic(
             # bubble's paper instead of on the box, or shrinking only makes a
             # misplaced line smaller while it stays outside
             box = (max(x0, px0), max(y0, py0), min(x1, px1), min(y1, py1))
+            # The paper mask is the balloon's inside, and on an untouched page the
+            # English cuts it into bands: clipping to one band is the strip a
+            # three-line balloon was lettered into. A clip that throws away most
+            # of the box is a band, not the balloon, and the box is kept.
+            if ((box[2] - box[0] < 0.6 * (x1 - x0))
+                    or (box[3] - box[1] < 0.6 * (y1 - y0))):
+                box = (x0, y0, x1, y1)
             if box[2] - box[0] >= 20 and box[3] - box[1] >= 12:
                 # the drawing below uses x0..y1 and box_w/box_h, so the clip has
                 # to move them too or the text is measured in one place and
@@ -716,6 +746,16 @@ def draw_arabic(
         # so the letters are clipped to the bubble's inside, which is what the
         # erase is held to as well.
         rect = _paper_rect(win, (x0, y0, x1, y1))
+        if rect != (x0, y0, x1, y1) and ((rect[2] - rect[0] < 0.6 * (x1 - x0))
+                                         or (rect[3] - rect[1] < 0.6 * (y1 - y0))):
+            # the largest rectangle inside the paper that holds the box's centre
+            # is a band whenever the balloon is not rectangular: its rows above
+            # and below the widest one are narrower, so the walk stops at the
+            # centre band. A rect that is most of the box is the paper; one that
+            # is a fraction of it is that band, and the box stands.
+            log.info("p%d: paper rect %s is a band inside the balloon, the box stands",
+                     number, rect)
+            rect = (x0, y0, x1, y1)
         if rect != (x0, y0, x1, y1):
             again = fit(draw, text, font_path, rect[2] - rect[0], rect[3] - rect[1],
                         min_size=5, max_size=400)
