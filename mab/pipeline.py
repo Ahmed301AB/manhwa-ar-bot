@@ -2635,7 +2635,18 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     _ref = max(1.0, float(np.median(_p0)))
     paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / _ref), 0, 255)
     patch = crop_rgb.copy()
-    patch[erase] = paper_map[erase].astype(np.uint8)
+    # Each erased pixel is filled from the nearest pixel that is not being
+    # erased, so a letter that crossed hair is filled with hair and a letter on
+    # paper is filled with paper. One paper tone per box, however it is
+    # measured, cannot be right when the box crosses two different things: that
+    # is what painted pale grey over the hair on the Rust pages.
+    _ok = ~ndimage.binary_dilation(erase, iterations=1)
+    if _ok.any():
+        _idx = ndimage.distance_transform_edt(
+            ~_ok, return_distances=False, return_indices=True)
+        patch[erase] = crop_rgb[_idx[0][erase], _idx[1][erase]]
+    else:
+        patch[erase] = paper_map[erase].astype(np.uint8)
     out = img.copy()
     out.paste(Image.fromarray(patch), (x0, y0))
     colour = tuple(int(v) for v in flat)
