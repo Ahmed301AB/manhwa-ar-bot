@@ -1294,8 +1294,24 @@ def _residue_pass(img, orig, region, number):
         seen += 1
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
         if hh > 90 or ww > 300:
-            big += 1
-            continue
+            # Bold joined lettering is one mark taller than a line, so the size
+            # ceiling that keeps the drawing safe also refuses the balloon it was
+            # written for. What separates them is not size: lettering is neutral
+            # black on paper, the drawing is not. Measured on chapter 38 page 2,
+            # the letters of three ordinary balloons and of the SCATTER balloon
+            # have a mean channel spread of 0.0 (p90 0.0), while the dark pixels
+            # of the hair that got painted white have 31.3 (p90 59). A mark whose
+            # dark pixels are more than twelve levels apart across the channels
+            # is colour, and colour is art.
+            _rgb = np.asarray(orig.convert("RGB"))
+            _mk = lab[sl] == rid
+            _sat = (_rgb[sl].max(axis=2) - _rgb[sl].min(axis=2)).astype(np.int16)
+            _sv = _sat[_mk]
+            if _sv.size == 0 or float(np.mean(_sv)) > 12.0 or float(np.percentile(_sv, 90)) > 25.0:
+                big += 1
+                continue
+            log.info("p%d: a joined mark %dx%d px, neutral on paper (spread %.1f): "
+                     "lettering, erased", number, hh, ww, float(np.mean(_sv)))
         _pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - _pad), min(src.shape[0], sl[0].stop + _pad)
         px0, px1 = max(0, sl[1].start - _pad), min(src.shape[1], sl[1].stop + _pad)
@@ -1303,7 +1319,8 @@ def _residue_pass(img, orig, region, number):
         if win.size == 0 or float((win > 175).mean()) < 0.55:
             offpaper += 1
             continue
-        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
+        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid,
+                                    iterations=4 if (hh > 90 or ww > 300) else 2)
         light = win[win > 175]
         colour = int(np.median(light)) if light.size else 245
         arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
