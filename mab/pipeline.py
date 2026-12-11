@@ -1944,14 +1944,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # the guard box: the union of this balloon's word boxes, grown a few
         # pixels. It holds lettering and paper only, so the invariant is asked
         # about English and never about the balloon's outline or the art in it.
-        _g = []
-        for _i in _members:
-            _ws = getattr(jobs[_i][0], "words", None) or ()
-            if _ws:
-                _g.append((min(int(w.x0) for w in _ws), min(int(w.y0) for w in _ws),
-                           max(int(w.x1) for w in _ws), max(int(w.y1) for w in _ws)))
-            else:
-                _g.append(tuple(int(v) for v in jobs[_i][0].box))
+        # the block's own OCR box, in page coordinates: the word boxes are
+        # relative to the OCR crop, not to the page, and a guard box built from
+        # them landed on the artwork and refused every balloon
+        _g = [tuple(int(v) for v in jobs[_i][0].box) for _i in _members]
         _guard = (min(_b[0] for _b in _g) - 4, min(_b[1] for _b in _g) - 4,
                   max(_b[2] for _b in _g) + 4, max(_b[3] for _b in _g) + 4)
         _ar = " ".join(jobs[_i][1].strip() for _i in _members)
