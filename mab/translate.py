@@ -530,9 +530,19 @@ class Translator:
         return any(not self._out(name) for name in self._chain if name != here)
 
     def _spend(self, pool: str, reason: str = ""):
-        """Retire a pool for the chapter on its own quota answer: no way back."""
+        """Retire a pool for the chapter on its own quota answer: no way back.
+
+        The name a pool reports is not always the name the chain is keyed by: a
+        provider names the model that ran out, the chain names the provider. Both
+        are retired here. Chapter 42 of 11 Dec spent forty-five minutes asking a
+        spent model 1,232 times because only the model name was retired and the
+        provider came round again, and the run uploaded nothing.
+        """
         with self._pool_lock:
             self._spent.add(pool)
+            here = self._chain[self._pool] if self._chain else None
+            if here:
+                self._spent.add(here)
         self.last_reason = f"{pool}: {reason}".strip(": ") or f"{pool}: out of quota"
         return self._advance()
 
