@@ -20,10 +20,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+import logging
 from typing import Iterable
 from urllib.parse import urljoin, urlparse
 
 import requests
+
+log = logging.getLogger(__name__)
 from bs4 import BeautifulSoup
 
 IMG_ATTRS = [
@@ -86,13 +89,33 @@ class FetchError(RuntimeError):
 # --------------------------------------------------------------------------- http
 
 
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
 def make_session(cfg) -> requests.Session:
+    """A session that looks like a browser, not like a bot.
+
+    Cloudflare answers a bare client with 403 and a browser-shaped one with the
+    page, and it does it by fingerprint: the user agent alone is not enough, so
+    the client hints, the fetch metadata and a real accept-encoding go with it,
+    and the cookie jar is kept across the chapter request and the image requests.
+    """
     s = requests.Session()
     s.headers.update(
         {
-            "User-Agent": cfg.user_agent,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "User-Agent": cfg.user_agent or BROWSER_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "sec-ch-ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"Windows"',
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
             "Referer": "https://www.google.com/",
@@ -105,10 +128,26 @@ def make_session(cfg) -> requests.Session:
 
 def get_html(url: str, cfg, session: requests.Session | None = None, tries: int = 2) -> str:
     s = session or make_session(cfg)
+    # a session that has not visited the site yet looks new to a bot check: the
+    # home page first, which sets the clearance cookie, then the page asked for
+    _host = urlparse(url).netloc
+    if not getattr(s, "_warmed", None):
+        s._warmed = set()
+    if _host not in s._warmed:
+        s._warmed.add(_host)
+        try:
+            s.get(f"{urlparse(url).scheme}://{_host}/", timeout=cfg.request_timeout,
+                  allow_redirects=True,
+                  headers={"Sec-Fetch-Site": "none", "Referer": ""})
+            log.info("warmed the session on %s (%d cookie(s))", _host, len(s.cookies))
+        except requests.RequestException:
+            pass
     last = None
     for attempt in range(tries):
         try:
-            r = s.get(url, timeout=cfg.request_timeout, allow_redirects=True)
+            r = s.get(url, timeout=cfg.request_timeout, allow_redirects=True,
+                      headers={"Referer": f"{urlparse(url).scheme}://{_host}/",
+                               "Sec-Fetch-Site": "same-origin"})
             if r.status_code == 200 and r.text:
                 r.encoding = r.apparent_encoding or r.encoding
                 return r.text
