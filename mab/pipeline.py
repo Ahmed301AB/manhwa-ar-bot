@@ -1217,7 +1217,7 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
     return img
 
 
-def _residue_pass(img, orig, region, number):
+def _residue_pass(img, orig, region, number, block_box=None, licence=False):
     """Erase the last of the English a letter erase left inside one line's box.
 
     The gate counts letter-shaped ink still dark in both images, and a few
@@ -1266,8 +1266,24 @@ def _residue_pass(img, orig, region, number):
         seen += 1
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
         if hh > 90 or ww > 300:
-            big += 1
-            continue
+            # Bold display lettering joins into one mass: the whole line is a
+            # single mark, taller than a line by construction, and the walk skips
+            # it as art. On chapter 38 pages 2 and 3 that was every surviving
+            # mark in the balloon, and the balloon kept its English for it
+            # ("4 marks, 4 too big, 0 erased"). When the block has a confident
+            # OCR read and the mark sits inside that block's own box grown a few
+            # pixels, it is that line's lettering, not the drawing: erase it.
+            # The paper test below and the balloon region still apply.
+            if not (licence and block_box):
+                big += 1
+                continue
+            _bb = block_box
+            if not (sl[1].start + x0 >= _bb[0] - 8 and sl[0].start + y0 >= _bb[1] - 8
+                    and sl[1].stop + x0 <= _bb[2] + 8 and sl[0].stop + y0 <= _bb[3] + 8):
+                big += 1
+                continue
+            log.info("p%d: a joined mark %dx%d px inside the line's own box is "
+                     "lettering, erased", number, hh, ww)
         _pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - _pad), min(src.shape[0], sl[0].stop + _pad)
         px0, px1 = max(0, sl[1].start - _pad), min(src.shape[1], sl[1].stop + _pad)
@@ -1275,7 +1291,8 @@ def _residue_pass(img, orig, region, number):
         if win.size == 0 or float((win > 175).mean()) < 0.55:
             offpaper += 1
             continue
-        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
+        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid,
+                                    iterations=4 if (hh > 90 or ww > 300) else 2)
         light = win[win > 175]
         colour = int(np.median(light)) if light.size else 245
         arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
@@ -1472,6 +1489,34 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _g = bubble.panel_kind(orig, b.box)
                 except Exception:  # noqa: BLE001 - never let this stop a page
                     _g = None
+                # Two of three signals drop a block as artwork before it costs a
+                # translation call: no bubble, a low OCR confidence, and pixels
+                # that are not on paper. Chapter 38 page 1 read a hand and a
+                # character's hair as two text crumbs ('aes 2. ie', 'bee') inside
+                # a false bubble; they were translated, measured and reported as
+                # 30% English residue on a box holding no English at all.
+                try:
+                    _pa = 1.0
+                    _c0 = np.asarray(orig.convert("L"))[b.y0:b.y1, b.x0:b.x1]
+                    if _c0.size:
+                        _pa = float((_c0 > 175).mean())
+                    _sig = 0
+                    if not (bubbles and _inside_bubble(orig, b.box, bubbles)):
+                        _sig += 1
+                    if float(getattr(b, "conf", 0) or 0) < 55:
+                        _sig += 1
+                    if _pa < 0.35:
+                        _sig += 1
+                    if _sig >= 2:
+                        rep.skipped_sfx += 1
+                        log.info("artwork, dropped before translation: %r (bubble=%s, "
+                                 "conf=%.0f, paper=%.2f)",
+                                 (b.text or "")[:40],
+                                 bool(bubbles and _inside_bubble(orig, b.box, bubbles)),
+                                 float(getattr(b, "conf", 0) or 0), _pa)
+                        continue
+                except Exception:  # noqa: BLE001 - never drop a page over this
+                    pass
                 if _g is None and not _is_lettering(orig, b.box):
                     # A detected bubble is not proof of lettering: chapter 38
                     # page 1 had a "bubble" over a hand and a character's hair,
@@ -1814,7 +1859,11 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _gx, _gy = 4, 4
                     _gbox = (max(0, blk.x0 - _gx), max(0, blk.y0 - _gy),
                              min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
-                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number)
+                    _words = [w for w in (blk.text or "").split()
+                              if sum(ch.isalpha() for ch in w) >= 2]
+                    _licence = bool(len(_words) >= 2 and float(getattr(blk, "conf", 0) or 0) >= 55)
+                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number,
+                                                    block_box=blk.box, licence=_licence)
                     if _killed:
                         covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
