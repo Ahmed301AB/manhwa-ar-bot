@@ -410,9 +410,10 @@ def clean_numbers(text: str):
             fixed.append(tok)
     # "70 ... 7": the trailing single digit is the first digit of the number
     # that was split, not a second number
+    _last = re.sub(r"[^0-9A-Za-z]+$", "", fixed[-1]) if fixed else ""
     if (len(fixed) > 1 and fixed[0].isdigit() and len(fixed[0]) > 1
-            and fixed[-1].isdigit() and len(fixed[-1]) == 1
-            and fixed[0].startswith(fixed[-1])):
+            and _last.isdigit() and len(_last) == 1
+            and fixed[0].startswith(_last)):
         log.info("dropped the other half of a split number %r at the end of the line",
                  fixed[-1])
         fixed = fixed[:-1]
