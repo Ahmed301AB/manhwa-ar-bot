@@ -910,6 +910,25 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
             if float(on_paper[sl][comp].mean()) < 0.7:
                 continue
             keep[sl] |= comp
+        # The fill stops at the line quads. The erase already works inside
+        # them; a bubble-wide fill is what put pale patches over the hair on
+        # the Rust pages, because the bright half of the mask there is the
+        # artist's hair, not a ghost. Pixels outside every detected quad belong
+        # to the drawing and are left alone.
+        try:
+            _quads = detect.page_quads(orig)
+        except Exception:  # noqa: BLE001 - a detector failure must not stop the page
+            _quads = []
+        if _quads:
+            _inside = np.zeros(keep.shape, dtype=bool)
+            for _q in _quads:
+                _qx0 = max(0, int(_q[0]) - 2 - x0)
+                _qy0 = max(0, int(_q[1]) - 2 - y0)
+                _qx1 = min(keep.shape[1], int(_q[2]) + 2 - x0)
+                _qy1 = min(keep.shape[0], int(_q[3]) + 2 - y0)
+                if _qx1 > _qx0 and _qy1 > _qy0:
+                    _inside[_qy0:_qy1, _qx0:_qx1] = True
+            keep = keep & _inside
         if int(keep.sum()) < 60:
             continue
         light = cur[cur > 200]
