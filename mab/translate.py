@@ -182,14 +182,38 @@ def _first_array(raw: str) -> str:
     return ""
 
 
+def _unfence(raw: str) -> str:
+    """The text inside a ``` fenced block, or the text itself."""
+    m = re.search(r"```[a-zA-Z]*\s*\n(.*?)\n?```", raw, re.S)
+    return m.group(1) if m else raw
+
+
 def _parse_array(raw: str, expected: int) -> list[str] | None:
-    raw = _clean(raw)
+    raw = _clean(_unfence(raw or ""))
     for candidate in (raw, _first_array(raw)):
         if not candidate:
             continue
         try:
             val = json.loads(candidate)
         except json.JSONDecodeError:
+            continue
+        if isinstance(val, str):
+            # the model answered with the line itself, no wrapper
+            if expected == 1 and val.strip():
+                return [val.strip()]
+            continue
+        if isinstance(val, dict):
+            # one object for one line, or a map of source line -> translation
+            for k in ("line", "text", "translation", "arabic", "ar"):
+                if isinstance(val.get(k), str) and val[k].strip():
+                    if expected == 1:
+                        return [val[k].strip()]
+                    break
+            vals = [v.strip() for v in val.values() if isinstance(v, str) and v.strip()]
+            if len(vals) == expected:
+                return vals
+            if expected == 1 and len(vals) == 1:
+                return vals
             continue
         if isinstance(val, list) and val and len(val) <= expected:
             out: list[str] = []
@@ -214,6 +238,10 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
     # last resort: one line per item
     lines = [ln.strip(' -"') for ln in raw.splitlines() if ln.strip()]
     if len(lines) == expected:
+        return lines
+    # A single line asked for and a single line of prose back: take it. The gate
+    # still refuses it if it carries no Arabic, so nothing is lettered on trust.
+    if expected == 1 and len(lines) == 1:
         return lines
     return None
 
