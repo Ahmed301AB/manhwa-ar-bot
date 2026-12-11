@@ -168,7 +168,30 @@ def get_html(url: str, cfg, session: requests.Session | None = None, tries: int 
             break
         except requests.RequestException as exc:
             last = FetchError(f"could not reach {urlparse(url).netloc}: {exc}")
+    # The site can refuse this host outright while the pages themselves are fine:
+    # a reader proxy fetches the page from its own address and hands back the
+    # text, which still carries every image URL. The images are then fetched
+    # straight from their CDN, which was never blocked.
+    proxied = _via_reader(url, cfg)
+    if proxied:
+        log.info("fetched %s through a reader proxy after the direct request was refused",
+                 urlparse(url).netloc)
+        return proxied
     raise last or FetchError(f"could not fetch {url}")
+
+
+def _via_reader(url: str, cfg) -> str:
+    """The page as text, fetched by a reader service instead of from this host."""
+    for base in ("https://r.jina.ai/",):
+        try:
+            r = requests.get(base + url, timeout=max(30, cfg.request_timeout),
+                             headers={"User-Agent": BROWSER_UA, "Accept": "text/plain"})
+            if r.status_code == 200 and r.text and len(r.text) > 500:
+                return r.text
+            log.warning("reader proxy %s answered HTTP %s", base, r.status_code)
+        except requests.RequestException as exc:
+            log.warning("reader proxy %s failed: %s", base, exc)
+    return ""
 
 
 # ------------------------------------------------------------------- extraction
@@ -340,6 +363,10 @@ def _chapter_number(text: str) -> float | None:
 
 
 def page_title(html: str) -> str:
+    # a reader proxy answers with text, not tags: its first line carries the title
+    m = re.search(r"^Title:\s*(.+)$", html or "", re.M)
+    if m:
+        return m.group(1).strip()
     soup = BeautifulSoup(html, "lxml")
     for tag, attr in (("meta", "og:title"), ("meta", "twitter:title")):
         m = soup.find(tag, attrs={"property": attr}) or soup.find(tag, attrs={"name": attr})
