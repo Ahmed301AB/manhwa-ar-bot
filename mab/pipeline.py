@@ -1049,6 +1049,73 @@ def _letter_ink(cur, src) -> int:
     return total
 
 
+def _snap_to_ink(orig, box, pad_frac=0.35):
+    """The box the OCR gives can sit a few pixels off its own line.
+
+    Chapter 38 page 3 lost "SCATTER AND SEARCH THE HOSPITAL." to this: a clean
+    balloon with legible English, refused at 9% residue because part of the line
+    sat outside the box the erase acted on, so it was never inside the box to be
+    erased. Here the box is moved onto the ink of its own line: dark marks that
+    overlap the box, are not taller than a line and do not run off the window are
+    the letters, and their bounding box grown two pixels is the region the wipe
+    should have had.
+
+    Returns the new box, or None when the ink already sits inside the old one.
+    """
+    from scipy import ndimage
+
+    a = _gray(orig)
+    if a is None:
+        return None
+    H, W = a.shape
+    x0, y0, x1, y1 = [int(v) for v in box]
+    w, h = x1 - x0, y1 - y0
+    if w < 8 or h < 8:
+        return None
+    px = max(8, int(w * pad_frac))
+    py = max(6, int(h * 0.6))
+    wx0, wy0 = max(0, x0 - px), max(0, y0 - py)
+    wx1, wy1 = min(W, x1 + px), min(H, y1 + py)
+    win = a[wy0:wy1, wx0:wx1]
+    if win.size == 0:
+        return None
+    ink = win < 120
+    if int(ink.sum()) < 20:
+        return None
+    lab, n = ndimage.label(ink)
+    if not n:
+        return None
+    objs = ndimage.find_objects(lab)
+    keep = np.zeros_like(ink)
+    bh, bw = ink.shape
+    bx0, by0 = x0 - wx0, y0 - wy0
+    bx1, by1 = x1 - wx0, y1 - wy0
+    for rid in range(1, n + 1):
+        sl = objs[rid - 1]
+        if sl is None:
+            continue
+        # a mark that runs off the window is the drawing or the bubble's outline
+        if (sl[0].start <= 0 or sl[1].start <= 0
+                or sl[0].stop >= bh or sl[1].stop >= bw):
+            continue
+        hh = sl[0].stop - sl[0].start
+        if hh < 3 or hh > 1.6 * h:
+            continue
+        oy = min(sl[0].stop, by1) - max(sl[0].start, by0)
+        ox = min(sl[1].stop, bx1) - max(sl[1].start, bx0)
+        if oy <= 0 or ox <= 0:
+            continue
+        keep[sl] |= lab[sl] == rid
+    if int(keep.sum()) < 20:
+        return None
+    ys, xs = np.nonzero(keep)
+    nb = (wx0 + int(xs.min()) - 2, wy0 + int(ys.min()) - 2,
+          wx0 + int(xs.max()) + 3, wy0 + int(ys.max()) + 3)
+    if nb[0] >= x0 and nb[1] >= y0 and nb[2] <= x1 and nb[3] <= y1:
+        return None
+    return nb
+
+
 def _survived_ink(img, orig, box, area=None) -> tuple[int, int]:
     """Letter-shaped ink inside the area the erase acted on.
 
@@ -1406,12 +1473,38 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 except Exception:  # noqa: BLE001 - never let this stop a page
                     _g = None
                 if _g is None and not _is_lettering(orig, b.box):
-                    if not (bubbles and _inside_bubble(orig, b.box, bubbles)):
+                    # A detected bubble is not proof of lettering: chapter 38
+                    # page 1 had a "bubble" over a hand and a character's hair,
+                    # and two OCR crumbs inside it ('aes 2. ie', 'bee') were
+                    # translated and then measured by the wipe gate, which
+                    # reported 30% of the English still in the box on a box that
+                    # holds no English at all. Ink that is not lettering and is
+                    # not sitting on paper is artwork, whatever the bubble
+                    # detector said: dropped here, so it costs no call, no gate
+                    # measurement and no line in the note.
+                    _paper = 1.0
+                    try:
+                        _crop = np.asarray(orig.convert("L"))[b.y0:b.y1, b.x0:b.x1]
+                        if _crop.size:
+                            _paper = float((_crop > 175).mean())
+                    except Exception:  # noqa: BLE001
+                        _paper = 1.0
+                    if not (_paper >= 0.35 and bubbles and _inside_bubble(orig, b.box, bubbles)):
                         rep.skipped_sfx += 1
                         log.info("ink is not lettering, left as drawn: %r", (b.text or "")[:40])
                         continue
             keep.append(b)
         blocks = keep
+        if orig is not None:
+            for _b in blocks:
+                try:
+                    _snapped = _snap_to_ink(orig, _b.box)
+                except Exception:  # noqa: BLE001 - a snap must never stop a page
+                    _snapped = None
+                if _snapped and _snapped != tuple(_b.box):
+                    log.info("p%d: box %s snapped to its own ink %s for %r",
+                             number, tuple(_b.box), _snapped, (_b.text or "")[:40])
+                    _b.x0, _b.y0, _b.x1, _b.y1 = _snapped
         if not blocks:
             return img
     texts = []
