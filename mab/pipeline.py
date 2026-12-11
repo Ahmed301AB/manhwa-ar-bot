@@ -1875,8 +1875,18 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # guard was shown a strip and the balloon was the thing that mattered.
     # Same window, same threshold, same invariant; only the order and the
     # question are different.
-    _boxes = [(int(j[0].box[0]), int(j[0].box[1]),
-               int(j[0].box[2]), int(j[0].box[3])) for j in jobs]
+    # The block's own box has already been grown to its bubble by the wipe, so
+    # measuring it would measure the outline and the art around the balloon.
+    # The words are the lettering: their union is the tight box the erase had
+    # to clear, and it is what the balloon is asked about.
+    def _ink_box(b) -> tuple[int, int, int, int]:
+        _ws = getattr(b, "words", None) or ()
+        if _ws:
+            return (min(int(w.x0) for w in _ws), min(int(w.y0) for w in _ws),
+                    max(int(w.x1) for w in _ws), max(int(w.y1) for w in _ws))
+        return (int(b.x0), int(b.y0), int(b.x1), int(b.y1))
+
+    _boxes = [_ink_box(j[0]) for j in jobs]
 
     def _adjacent(a, b) -> bool:
         ix = min(a[2], b[2]) - max(a[0], b[0])
