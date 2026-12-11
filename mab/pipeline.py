@@ -1037,7 +1037,13 @@ def _letter_ink(cur, src) -> int:
         pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - pad), min(src.shape[0], sl[0].stop + pad)
         px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
-        if float((src[py0:py1, px0:px1] > 175).mean()) < 0.55:
+        # Three quarters of the window has to be paper, not a bare majority:
+        # the balloon's own outline sits where the paper meets the artwork, so
+        # half its window is dark, and an arc of the outline clipped by the box
+        # is letter-sized and was counted as English that survived. That false
+        # count kept whole balloons in English at 8 to 17% on chapter 24. A
+        # letter inside a balloon has paper on every side of it.
+        if float((src[py0:py1, px0:px1] > 175).mean()) < 0.75:
             continue
         total += int(sizes[rid])
     return total
