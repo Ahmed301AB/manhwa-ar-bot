@@ -1049,7 +1049,7 @@ def _letter_ink(cur, src) -> int:
     return total
 
 
-def _take_pale_residue(img, orig, box, passes=6, dark=6, min_px=12):
+def _take_pale_residue(img, orig, box, passes=6, dark=5, min_px=12):
     """Take the pale English the wipe leaves behind, until the box is paper.
 
     The erase marks ink against a fixed threshold, and the count that decides
@@ -1120,11 +1120,14 @@ def _take_pale_residue(img, orig, box, passes=6, dark=6, min_px=12):
     if was < 60:
         return img, 0, was
     # the letter and its own halo, two pixels out
-    zone = ndimage.binary_dilation(keep, iterations=2)
+    zone = ndimage.binary_dilation(keep, iterations=3)
 
     def _left_now(im):
         cur = np.asarray(im.crop((x0, y0, x1, y1))).astype(np.int16).mean(axis=2)
-        paper = ndimage.percentile_filter(cur.astype(np.int16), 80, size=31)
+        # the paper beside the pixel, at the ninetieth percentile of a wide
+        # window: an eightieth of a narrow one sat inside the ghost itself and
+        # called the ghost paper, so the fill put the ghost back
+        paper = ndimage.percentile_filter(cur.astype(np.int16), 90, size=41)
         return cur, paper, int((zone & (cur < paper - dark) & (paper > 150)).sum())
 
     prev = None
@@ -1141,7 +1144,7 @@ def _take_pale_residue(img, orig, box, passes=6, dark=6, min_px=12):
             stuck = 0
         prev = left
         resid = zone & (cur < paper - dark) & (paper > 150)
-        fill = ndimage.median_filter(np.where(resid, paper, cur).astype(np.int16), size=15)
+        fill = paper
         grow = ndimage.binary_dilation(resid, iterations=1)
         patch = np.asarray(img.crop((x0, y0, x1, y1))).astype(np.int16).copy()
         vals = np.clip(fill, 0, 255).astype(np.uint8)
