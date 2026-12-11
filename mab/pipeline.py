@@ -1049,7 +1049,7 @@ def _letter_ink(cur, src) -> int:
     return total
 
 
-def _take_pale_residue(img, orig, box, passes=4, dark=12, min_px=20):
+def _take_pale_residue(img, orig, box, passes=6, dark=6, min_px=12):
     """Take the pale English the wipe leaves behind, until the box is paper.
 
     The erase marks ink against a fixed threshold, and the count that decides
