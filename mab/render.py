@@ -585,6 +585,7 @@ def draw_arabic(
     font_path: str,
     bg: tuple[int, int, int],
     region: tuple[int, int, int, int] | None = None,
+    guard_box: tuple[int, int, int, int] | None = None,
     number: int = 0,
     ceiling: tuple[int, int, int, int] | None = None,
     orig_arr=None,
@@ -792,16 +793,19 @@ def draw_arabic(
             # is fitted to one line, so a three-line balloon lettered line by
             # line handed the guard a strip along the bottom to measure and it
             # passed a draw that landed on the line above ("HOW DO YOU LIKE
-            # THAT, MY COLLEAGUE?" on chapter 24 page 18). The window is the
-            # balloon's own region grown four pixels, and the draw box is always
-            # inside it, so a box that sits anywhere in the balloon is measured
-            # against every line the balloon still holds.
+            # THAT, MY COLLEAGUE?" on chapter 24 page 18). guard_box is the union
+            # of every line box in the balloon, grown four pixels by the caller,
+            # and the draw box is always inside the measured window.
+            # The balloon's detected region was tried first and refused every
+            # balloon on the four test pages (0 of 47 lettered): it is drawn
+            # generously and holds the art around the bubble, so the window read
+            # as English. The union of the line boxes is tight around lettering.
             _gx0, _gy0, _gx1, _gy1 = int(x0), int(y0), int(x1), int(y1)
-            if region is not None:
-                _gx0 = min(_gx0, int(region[0]) - 4)
-                _gy0 = min(_gy0, int(region[1]) - 4)
-                _gx1 = max(_gx1, int(region[2]) + 4)
-                _gy1 = max(_gy1, int(region[3]) + 4)
+            if guard_box is not None:
+                _gx0 = min(_gx0, int(guard_box[0]))
+                _gy0 = min(_gy0, int(guard_box[1]))
+                _gx1 = max(_gx1, int(guard_box[2]))
+                _gy1 = max(_gy1, int(guard_box[3]))
             _sx0, _sy0 = max(0, _gx0), max(0, _gy0)
             _sx1, _sy1 = min(_c.shape[1], _gx1), min(_c.shape[0], _gy1)
             if _sx1 - _sx0 >= 8 and _sy1 - _sy0 >= 8:

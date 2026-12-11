@@ -1866,6 +1866,24 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # every cover is painted before any Arabic is drawn, so a second bubble's
     # paint can never land on a translation already written
     drawn = []
+    # the union of every line box in each balloon, so the guard asks about the
+    # balloon and not only the strip this line's Arabic is fitted into: a
+    # three-line balloon lettered line by line gave the guard a strip along the
+    # bottom and it passed a draw that landed on the line above
+    _guard_boxes: dict = {}
+    for _b, _ar, _bx, _c, _p in jobs:
+        _k = _region_of(_bx, bubbles) or ("line", tuple(_b.box))
+        _g = _guard_boxes.get(_k)
+        if _g is None:
+            _guard_boxes[_k] = [int(_b.box[0]), int(_b.box[1]),
+                                int(_b.box[2]), int(_b.box[3])]
+        else:
+            _g[0] = min(_g[0], int(_b.box[0]))
+            _g[1] = min(_g[1], int(_b.box[1]))
+            _g[2] = max(_g[2], int(_b.box[2]))
+            _g[3] = max(_g[3], int(_b.box[3]))
+    _guard_boxes = {k: (v[0] - 4, v[1] - 4, v[2] + 4, v[3] + 4)
+                    for k, v in _guard_boxes.items()}
     for blk, ar, box, colour, paint in jobs:
         _key = _region_of(box, bubbles) or ("line", tuple(blk.box))
         if _key in dirty:
@@ -1884,6 +1902,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                  number, paint, box, img.width, img.height)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, bubbles), number=number,
+                              guard_box=_guard_boxes.get(_key),
                               ceiling=blk.box, orig_arr=_gray(orig)):
             rep.translated += 1
             drawn.append(box)
@@ -3427,6 +3446,7 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
         box = (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)
         log.info("draw p%d %r -> %r", number, en[:60], ar[:90])
         if render.draw_arabic(img, box, ar, cfg.font_path, colour, number=number,
+                              guard_box=(x0 + mx0, y0 + my0, x0 + mx1, y0 + my1),
                               orig_arr=a):
             rep.translated += 1
         else:
@@ -3717,6 +3737,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
         box = _clip_to_bubble(box, regions)
         if render.draw_arabic(img, box, ar, cfg.font_path, colour,
                               region=_region_of(box, regions), number=number,
+                              guard_box=paint if done is not None else None,
                               ceiling=found_box, orig_arr=a):
             rep.translated += 1
         else:
