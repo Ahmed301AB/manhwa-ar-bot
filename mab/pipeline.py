@@ -1820,7 +1820,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             # started with and the ink left, so the mask and the glyphs it was
             # supposed to remove can be read side by side in the log
             _dbg = getattr(rep, "dbg_dumps", 0)
-            if (_ratio >= 0.85 or (_ratio >= 0.26 and _dbg < 2)) and _dbg < 6:
+            if (_ratio >= 0.85 or (_ratio >= 0.05 and _dbg < 2)) and _dbg < 6:
                 rep.dbg_dumps = _dbg + 1
                 log.warning("p%d: DEBUG box %s (%.0f%%), source ink:\n%s", number, blk.box,
                             100 * _ratio, _ascii_map(_gray(orig), blk.box))
