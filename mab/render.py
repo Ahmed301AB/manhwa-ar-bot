@@ -575,6 +575,33 @@ def _spill(draw, layout, box, win) -> float:
     return int((ink & ~m).sum()) / total
 
 
+def english_px(orig_arr, img, box) -> int:
+    """Dark-in-both pixels inside `box`: English the erase left on the page.
+
+    The measure draw_arabic refuses on, exposed so the pipeline can ask about a
+    whole balloon before any of its lines is painted. Every line of a balloon is
+    erased before any Arabic is drawn, so a balloon whose English is gone
+    measures zero and one that kept its English measures its lettering. Asking
+    per line, while the balloon's other lines were still on the page, is what
+    let a three-line balloon be lettered into a strip over one of them.
+    """
+    if orig_arr is None:
+        return 0
+    try:
+        _o = np.asarray(orig_arr)
+        if _o.ndim > 2:
+            _o = _o[:, :, :3].mean(axis=2)
+        _c = np.asarray(img.convert("L"))
+        x0, y0, x1, y1 = (int(v) for v in box)
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(_c.shape[1], x1), min(_c.shape[0], y1)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return 0
+        return int(((_o[y0:y1, x0:x1] < 120) & (_c[y0:y1, x0:x1] < 120)).sum())
+    except Exception:  # noqa: BLE001 - a failed measurement must not refuse a draw
+        return 0
+
+
 def draw_arabic(
     img,
     box: tuple[int, int, int, int],

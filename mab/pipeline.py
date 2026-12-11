@@ -1866,28 +1866,50 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     # every cover is painted before any Arabic is drawn, so a second bubble's
     # paint can never land on a translation already written
     drawn = []
-    # how many lines each balloon holds, counted by line and not by box: a
-    # balloon with more than one line keeps its English and is not lettered at
-    # all, until one Arabic block per balloon lands. Every Arabic-over-English
-    # this night was a multi-line balloon lettered line by line, with the Arabic
-    # fitted into a strip over one of its lines. Skipping them cannot produce
-    # one, so the invariant holds here by construction instead of by a
-    # measurement that has to be right.
-    _balloon_lines: dict = {}
-    for _b, _ar, _bx, _c, _p in jobs:
-        _k = _region_of(_bx, bubbles) or ("line", tuple(_b.box))
-        _balloon_lines[_k] = _balloon_lines.get(_k, 0) + max(
-            1, len(getattr(_b, "lines", ()) or ()))
-    for blk, ar, box, colour, paint in jobs:
+    # A balloon is measured once, over the union of its own line boxes, before
+    # any of its lines is painted. Every line of every balloon has already been
+    # erased at this point, so a balloon whose English is gone measures zero and
+    # a balloon that kept its English measures its lettering. Asking per line,
+    # while the balloon's other lines were still on the page, is what let a
+    # three-line balloon be lettered into a strip over one of its lines: the
+    # guard was shown a strip and the balloon was the thing that mattered.
+    # Same window, same threshold, same invariant; only the order and the
+    # question are different.
+    _boxes = [(int(j[0].box[0]), int(j[0].box[1]),
+               int(j[0].box[2]), int(j[0].box[3])) for j in jobs]
+
+    def _adjacent(a, b) -> bool:
+        ix = min(a[2], b[2]) - max(a[0], b[0])
+        if ix <= 0 or ix < 0.3 * min(a[2] - a[0], b[2] - b[0]):
+            return False
+        gap = max(0, max(a[1], b[1]) - min(a[3], b[3]))
+        return gap <= int(0.6 * max(a[3] - a[1], b[3] - b[1]))
+
+    _window: list = []
+    for _i, _b0 in enumerate(_boxes):
+        _u = list(_b0)
+        for _j, _b1 in enumerate(_boxes):
+            if _i != _j and _adjacent(_b0, _b1):
+                _u[0] = min(_u[0], _b1[0])
+                _u[1] = min(_u[1], _b1[1])
+                _u[2] = max(_u[2], _b1[2])
+                _u[3] = max(_u[3], _b1[3])
+        _window.append((_u[0] - 4, _u[1] - 4, _u[2] + 4, _u[3] + 4))
+    _orig_g = _gray(orig)
+    _left_px = [render.english_px(_orig_g, img, _w) for _w in _window]
+    for _i, _n in enumerate(_left_px):
+        if _n > 400:
+            log.warning("p%d: balloon %s still holds %d px of english, it keeps it",
+                        number, _window[_i], _n)
+    for _i, (blk, ar, box, colour, paint) in enumerate(jobs):
         _key = _region_of(box, bubbles) or ("line", tuple(blk.box))
-        if _balloon_lines.get(_key, 1) > 1:
+        if _left_px[_i] > 400:
+            # the balloon kept its English: nothing of it is painted, so no
+            # Arabic can land on a line the erase did not take
             img.paste(orig.crop(paint), paint[:2])
             if paint_boxes and paint in paint_boxes:
                 paint_boxes.remove(paint)
             rep.english_kept = getattr(rep, "english_kept", 0) + 1
-            log.warning("p%d: balloon at %s holds %d lines, left in english: %r",
-                        number, _key, _balloon_lines.get(_key),
-                        (blk.text or "")[:40])
             continue
         if _key in dirty:
             # the balloon was not cleared: English stays, no Arabic goes in
