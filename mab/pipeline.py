@@ -1336,10 +1336,14 @@ def _erase_quad_ink(img, orig, quad, grow=3):
     sat = rgb.max(axis=2) - rgb.min(axis=2)
     paper = float(np.median(crop))
     thr = _otsu(crop.astype(np.uint8))
+    # 25 below the paper missed the faint half of a JPEG-ed line, and the part it
+    # missed is what showed through the Arabic as a grey ghost of the English.
+    # Inside a text quad a neutral pixel is lettering at any strength, so the
+    # floor is low; the neutrality test below is what keeps the drawing out.
     if paper >= 110:
-        strokes = (crop < thr) & (crop < paper - 25)
+        strokes = (crop < thr) & (crop < paper - 8)
     else:
-        strokes = (crop > thr) & (crop > paper + 25)
+        strokes = (crop > thr) & (crop > paper + 8)
     # Lettering in these scans is neutral grey by construction; the drawing is
     # not. Measured on chapter 38 page 2: three ordinary balloons and the
     # SCATTER balloon all have a mean channel spread of 0.0 over their letters
@@ -1350,7 +1354,7 @@ def _erase_quad_ink(img, orig, quad, grow=3):
     if int(strokes.sum()) < 20:
         return img, 0
     m = ndimage.binary_dilation(strokes, iterations=max(1, int(grow)))
-    m &= (crop < paper - 10) if paper >= 110 else (crop > paper + 10)
+    m &= (crop < paper - 3) if paper >= 110 else (crop > paper + 3)
     # the rim may be lighter than the stroke but it may not be colour
     m &= sat <= 22
     if int(m.sum()) < 20:
