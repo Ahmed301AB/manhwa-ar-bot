@@ -203,11 +203,17 @@ def main() -> int:
                 "ابعتلي رقم صفحة أو مدى صفحات (مثلاً 1-20) وأنا أعملك الجزء ده."
             )
             return 0
+        # the notes carry what the counts cannot: how many lines are still
+        # English and which engine stopped answering. A chapter that ships with
+        # holes has to say so in the message he reads, not only in the run log.
+        _notes = [n for n in (rep.notes or []) if n.strip()][:3]
         caption = (
             f"✅ خلصت: {html.escape(rep.title or 'الشابتر')}\n"
             f"{html.escape(rep.summary_ar())}\n"
             f"{int(rep.seconds)} ثانية"
         )
+        if _notes:
+            caption += "\n" + "\n".join("• " + html.escape(n) for n in _notes)
         chat.document(final, caption)
         chat.edit(caption)
         _notify_done(
