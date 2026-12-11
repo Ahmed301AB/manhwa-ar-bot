@@ -1228,6 +1228,13 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
 #      SCATTER balloon was still refused ("3 marks, 3 too big, 0 erased"), because
 #      its marks are taller than the ceiling that keeps the drawing safe.
 #   3. that is the trade: the ceiling that makes it safe makes it useless here.
+#   4. containment in the balloon's own paper instead of any size rule, which is
+#      the rule the user gave and the right one in the abstract: a mark is taken
+#      when 80% of its pixels lie on the bubble interior mask. The mask itself is
+#      what fails: on chapter 38 page 2 the interior flood runs out of the bubble
+#      and over the light parts of the drawing, so the mask called a character's
+#      hair "paper" and a white patch was painted across it. Second time that hair
+#      went white. Closed for good.
 # A balloon left in English is a blemish; a white block over the drawing is
 # damage. Leave joined bold lettering in English and move on.
 
