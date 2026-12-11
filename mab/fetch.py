@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 import logging
 from typing import Iterable
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 
@@ -186,11 +186,31 @@ def _via_reader(url: str, cfg) -> str:
         try:
             r = requests.get(base + url, timeout=max(30, cfg.request_timeout),
                              headers={"User-Agent": BROWSER_UA, "Accept": "text/plain"})
-            if r.status_code == 200 and r.text and len(r.text) > 500:
-                return r.text
-            log.warning("reader proxy %s answered HTTP %s", base, r.status_code)
+            body = r.text or ""
+            log.info("reader proxy %s: HTTP %s, %d chars, %d image url(s) in it",
+                     base, r.status_code, len(body), len(_images_in_text(body)))
+            if r.status_code == 200 and len(body) > 500:
+                return body
         except requests.RequestException as exc:
             log.warning("reader proxy %s failed: %s", base, exc)
+    return ""
+
+
+def _html_via_proxy(url: str, cfg) -> str:
+    """The page's own HTML, fetched by a byte proxy when the host refuses us."""
+    for name, template in (
+        ("allorigins", "https://api.allorigins.win/raw?url={q}"),
+        ("codetabs", "https://api.codetabs.com/v1/proxy?quest={q}"),
+    ):
+        try:
+            r = requests.get(template.format(q=quote(url, safe="")),
+                             timeout=max(30, cfg.request_timeout), headers={"User-Agent": BROWSER_UA})
+            body = r.text or ""
+            log.info("%s proxy for the page: HTTP %s, %d chars", name, r.status_code, len(body))
+            if r.status_code == 200 and len(body) > 500:
+                return body
+        except requests.RequestException as exc:
+            log.warning("%s proxy for the page failed: %s", name, exc)
     return ""
 
 
@@ -441,6 +461,16 @@ def fetch_chapter(url: str, cfg) -> Chapter:
                 urls = _images_in_text(text)
             if urls:
                 notes.append("the page came through a reader proxy, not from the site")
+
+    if len(urls) < 3:
+        # The reader may hand back its own error page; the page's own HTML through
+        # a byte proxy still carries the real markup.
+        proxied = _html_via_proxy(url, cfg)
+        if proxied:
+            urls2 = pick_pages(collect_candidates(proxied, url))
+            if len(urls2) >= 3:
+                urls = urls2
+                notes.append("the page came through a byte proxy, not from the site")
 
     if len(urls) < 3:
         raise FetchError(
