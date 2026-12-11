@@ -145,7 +145,8 @@ def _recover_fast(img, img_orig, cfg, translator, rep, number, blocks, painted, 
         # a fresh painted list: these boxes are already lettered by definition,
         # and the cover has to be allowed to repaint them
         img = _letter_blocks(img, ready, cfg, translator, rep, number, [], stats,
-                             paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+                             paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds,
+                             pass_id="recover")
         blocks = blocks + ready
     log.info("fast page %d: one verify, one retry, %d line(s) left in the report",
              number, rep.skipped_no_arabic)
@@ -1351,7 +1352,7 @@ def _skip_text(bucket: set, text: str) -> None:
 
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                    paint_boxes=None, orig=None, bubbles=None, force=False,
-                   grounds=None):
+                   grounds=None, pass_id="main"):
     """Translate and letter these blocks on `img`. Returns the new image."""
     if not blocks:
         return img
@@ -1909,7 +1910,13 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     for _k, _idxs in _regions.items():
         _units.extend((_k, _m) for _m in _split_balloons(_idxs))
     for _key, _members in _units:
-        if _PAINTED_REGIONS.get((number, _key)):
+        # a balloon is lettered once per pass, not once per page. Two blocks in
+        # the same bubble are two speech sections and both belong on the page;
+        # what must not happen is a later pass re-lettering a balloon an earlier
+        # pass already painted, which drew the same line twice (chapter 24,
+        # page 23) and cost the balloon its Arabic when the second draw was
+        # refused. The mark is therefore keyed by the pass that made it.
+        if _PAINTED_REGIONS.get((number, pass_id, _key)):
             log.info("p%d: balloon at %s is already lettered, second block left out: %r",
                      number, _key, (jobs[_members[0]][0].text or "")[:40])
             continue
@@ -1968,7 +1975,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                               region=_region_of(_box, bubbles), number=number,
                               ceiling=_ceil, orig_arr=_gray(orig), guard_box=_guard):
             rep.translated += len(_members)
-            _PAINTED_REGIONS[(number, _key)] = True
+            _PAINTED_REGIONS[(number, pass_id, _key)] = True
             drawn.append(_box)
             for _i in _members:
                 _DRAWN[(number, tuple(jobs[_i][0].box))] = True
@@ -2542,7 +2549,8 @@ def _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats):
             ))
     blocks = _drop_nested(_merge_overlaps(blocks, img_orig))
     log.info("page %d second pass: %s", number, [(b.box, (b.text or "")[:28]) for b in blocks])
-    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, orig=img_orig)
+    return _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, orig=img_orig,
+                          pass_id="second")
 
 
 def _plausible_english(text: str) -> bool:
@@ -3843,7 +3851,7 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     _t2 = time.time()
     bubbles = _bubble_regions(img_orig) if cfg.provider != "none" else None
     img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes,
-                         orig=img_orig, bubbles=bubbles, grounds=grounds)
+                         orig=img_orig, bubbles=bubbles, grounds=grounds, pass_id="main")
     if cfg.provider != "none" and fast_page():
         img, blocks = _recover_fast(img, img_orig, cfg, translator, rep, number, blocks,
                                     painted, paint_boxes, bubbles, grounds, stats)
@@ -3856,7 +3864,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             rep.blocks += len(inner)
             log.info("page %d interior blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in inner])
             img = _letter_blocks(img, inner, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds,
+                                 pass_id="interior")
             blocks = blocks + inner
     if cfg.provider != "none" and not fast_page():
         try:
@@ -3870,7 +3879,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             log.info("page %d bubbles read on their own crop: %s", number,
                      [(b.box, (b.text or "")[:28]) for b in tight])
             img = _letter_blocks(img, tight, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds,
+                                 pass_id="tight")
             blocks = blocks + tight
     if (cfg.provider != "none" and not fast_page()
             and getattr(translator, "read_crop", None) is not None):
@@ -3885,7 +3895,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             log.info("page %d bubbles the model read: %s", number,
                      [(b.box, (b.text or "")[:28]) for b in seen])
             img = _letter_blocks(img, seen, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds,
+                                 pass_id="vision")
             blocks = blocks + seen
     if cfg.provider != "none" and not fast_page():
         extra = _missed_blocks(img_orig, cfg, blocks, paint_boxes)
@@ -3894,7 +3905,8 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             rep.blocks += len(extra)
             log.info("page %d missed blocks: %s", number, [(b.box, (b.text or "")[:28]) for b in extra])
             img = _letter_blocks(img, extra, cfg, translator, rep, number, painted, stats,
-                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds)
+                                 paint_boxes, orig=img_orig, bubbles=bubbles, grounds=grounds,
+                                 pass_id="missed")
             blocks = blocks + extra
     if cfg.provider != "none" and not fast_page():
         # nothing hand-typed for one chapter: whatever Latin is still inside a
