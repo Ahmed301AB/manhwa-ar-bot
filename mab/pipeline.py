@@ -1232,7 +1232,7 @@ def _stray_ink_pass(img, orig, regions, painted, number, rep):
 # damage. Leave joined bold lettering in English and move on.
 
 
-def _residue_pass(img, orig, region, number):
+def _residue_pass(img, orig, region, number, paper=None):
     """Erase the last of the English a letter erase left inside one line's box.
 
     The gate counts letter-shaped ink still dark in both images, and a few
@@ -1280,8 +1280,24 @@ def _residue_pass(img, orig, region, number):
             continue
         seen += 1
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
-        if hh > 90 or ww > 300:
+        # What is inside the balloon's own paper is dialogue, whatever its size or
+        # shape; what is outside it is the drawing and is never touched. A mark
+        # is taken when most of it lies on the balloon's paper, so bold joined
+        # lettering goes in one piece and a hand or a strand of hair that the
+        # block's box happened to cover is out of scope by construction. This
+        # replaces every height ceiling: the three attempts that used a size rule
+        # either damaged art or refused the balloon they were written for.
+        _on_paper = True
+        if paper is not None:
+            _mk = lab[sl] == rid
+            _pix = _mk.sum()
+            _inside = int((_mk & paper[sl]).sum())
+            _on_paper = _pix > 0 and (_inside / float(_pix)) >= 0.8
+        if (hh > 90 or ww > 300) and not _on_paper:
             big += 1
+            continue
+        if not _on_paper:
+            offpaper += 1
             continue
         _pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - _pad), min(src.shape[0], sl[0].stop + _pad)
@@ -1290,7 +1306,8 @@ def _residue_pass(img, orig, region, number):
         if win.size == 0 or float((win > 175).mean()) < 0.55:
             offpaper += 1
             continue
-        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
+        m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid,
+                                    iterations=4 if (hh > 90 or ww > 300) else 2)
         light = win[win > 175]
         colour = int(np.median(light)) if light.size else 245
         arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
@@ -1856,7 +1873,27 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     _gx, _gy = 4, 4
                     _gbox = (max(0, blk.x0 - _gx), max(0, blk.y0 - _gy),
                              min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
-                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number)
+                    _paper = None
+                    try:
+                        _bi = bubble.interior(orig, blk.box, in_bubble=bool(in_bubble))
+                        if _bi is not None:
+                            _win, _small, _arr, _bs, _inner, _col = _bi
+                            _sc = max(1.0, max(_win[2] - _win[0], _win[3] - _win[1])
+                                      / float(bubble.FINE_DIM))
+                            _mw = max(1, int((_win[2] - _win[0]) / _sc))
+                            _mh = max(1, int((_win[3] - _win[1]) / _sc))
+                            _up = np.asarray(
+                                Image.fromarray((_inner.astype(np.uint8) * 255)).resize(
+                                    (max(1, _win[2] - _win[0]), max(1, _win[3] - _win[1])),
+                                    Image.NEAREST)) > 127
+                            _paper = np.zeros((img.height, img.width), bool)
+                            _paper[_win[1]:_win[1] + _up.shape[0],
+                                   _win[0]:_win[0] + _up.shape[1]] = _up
+                    except Exception as _exc:  # noqa: BLE001 - no mask, old behaviour
+                        log.info("p%d: no balloon paper mask (%s)", number, _exc)
+                        _paper = None
+                    _clean, _killed = _residue_pass(covered[0], orig, _gbox, number,
+                                                    paper=_paper)
                     if _killed:
                         covered = (_clean,) + tuple(covered[1:])
         if (covered is None and orig is not None and cfg.provider != "none"
