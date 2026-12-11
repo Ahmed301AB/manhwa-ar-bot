@@ -1882,9 +1882,24 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         else:
             rep.draw_failures.append(f"p{number}: {blk.text[:50]} -> {ar[:50]}")
             # paint that stays behind with nothing drawn in it is a hole in the
-            # drawing. Take it back to the untouched page.
-            if _rollback_paint(img, orig, paint, keep=drawn):
+            # drawing. Take it back to the untouched page, and when the rollback
+            # is refused because another line's Arabic is already inside it, put
+            # the original pixels of this line back instead: a balloon whose
+            # English is off the page and has no Arabic in it is worse than one
+            # that kept its English.
+            # The erase walks the whole balloon, not only the paint box, so a
+            # rollback of the paint alone left the rest of the balloon blank:
+            # page 9 of chapter 24 came out with an empty balloon and three
+            # stray marks where "WHAT ON EARTH COULD IT BE?!!" had been. The
+            # balloon's own original pixels go back, which is what "left as
+            # drawn" has to mean.
+            _back = _inner or paint
+            if _rollback_paint(img, orig, paint, keep=drawn) and _restore_english(img, orig, _back):
                 log.warning("p%d: no arabic drawn, paint rolled back: %r",
+                            number, (blk.text or "")[:40])
+            elif _restore_english(img, orig, _back):
+                rep.english_kept = getattr(rep, "english_kept", 0) + 1
+                log.warning("p%d: no arabic drawn, english put back: %r",
                             number, (blk.text or "")[:40])
     if skipped:
         left = getattr(translator, "untranslated", None)
