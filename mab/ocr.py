@@ -532,7 +532,7 @@ def merge_stacked(blocks: list["Block"]) -> list["Block"]:
         if len(g) == 1:
             out.append(g[0])
             continue
-        out.append(Block(lines=[x.text for x in g if x.text],
+        out.append(Block(lines=drop_repeated_lines([x.text for x in g if x.text]),
                          x0=min(x.x0 for x in g), y0=min(x.y0 for x in g),
                          x1=max(x.x1 for x in g), y1=max(x.y1 for x in g),
                          conf=sum(x.conf for x in g) / len(g),
@@ -567,6 +567,39 @@ def _thaw(frozen: list[tuple]) -> list["Block"]:
     return out
 
 
+def _norm(t: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "", (t or "").lower())
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Two lines that say the same thing, allowing for OCR noise at the edges."""
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(short) >= 8 and (long_.startswith(short) or long_.endswith(short)):
+        return True
+    return False
+
+
+def drop_repeated_lines(lines: list[str]) -> list[str]:
+    """The same sentence twice in one balloon is one sentence.
+
+    Chapter 40 page 1 lettered "لن أتمكن من إنهاء هذه المعركة في وقت قصير" twice
+    inside one bubble: the detector returned the line twice, and joining the
+    quads joined both copies. The repeat is dropped here, before it is drawn.
+    """
+    out: list[str] = []
+    for ln in lines:
+        if any(_same_text(ln, k) for k in out):
+            log.info("dropped a repeated line inside one block: %r", ln[:40])
+            continue
+        out.append(ln)
+    return out
+
+
 def _iou_boxes(a, b) -> float:
     ix = max(0, min(a.x1, b.x1) - max(a.x0, b.x0))
     iy = max(0, min(a.y1, b.y1) - max(a.y0, b.y0))
@@ -590,6 +623,11 @@ def dedupe_quads(blocks: list["Block"]) -> list["Block"]:
         twin = None
         for k in kept:
             if _iou_boxes(b, k) > 0.35:
+                twin = k
+                break
+            # the same sentence detected twice, with boxes that do not overlap
+            # enough for the geometric test
+            if _same_text(b.text, k.text) and _iou_boxes(b, k) > 0.05:
                 twin = k
                 break
         if twin is not None:

@@ -336,6 +336,11 @@ def reject_reason(src: str, dst: str) -> str:
         return "far too short for the source (%d words for %d)" % (dw, sw)
     if sw <= 2 and dw >= 8:
         return "far too long for the source (%d words for %d)" % (dw, sw)
+    # a line that says everything twice is the repeat the prompt forbids: the
+    # free models do it on short lines (chapter 40 p1 lettered one sentence
+    # twice inside one bubble)
+    if sw >= 4 and dw >= 2.2 * sw:
+        return "the line repeats itself (%d words for %d)" % (dw, sw)
     # a short token standing alone is only suspicious in a line that came back
     # shorter than the source: "مع" alone is a translation of "with"
     if dw < sw:
