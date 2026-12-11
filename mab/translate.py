@@ -341,6 +341,16 @@ def reject_reason(src: str, dst: str) -> str:
     # twice inside one bubble)
     if sw >= 4 and dw >= 2.2 * sw:
         return "the line repeats itself (%d words for %d)" % (dw, sw)
+    # the same three words twice inside one line is the repeat, whatever the
+    # word count says: Arabic says the same sentence in fewer words
+    w = dst.split()
+    if len(w) >= 6:
+        seen3: set[tuple[str, ...]] = set()
+        for i in range(len(w) - 2):
+            tri = tuple(w[i:i + 3])
+            if tri in seen3:
+                return "a phrase repeated inside the line"
+            seen3.add(tri)
     # a short token standing alone is only suspicious in a line that came back
     # shorter than the source: "مع" alone is a translation of "with"
     if dw < sw:
