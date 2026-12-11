@@ -12,8 +12,10 @@ and maps the polygons back to page coordinates.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
+from collections import OrderedDict
 
 import numpy as np
 
@@ -24,7 +26,18 @@ TILE_H = 1800
 OVERLAP = 150
 
 _engine = None
-_cache: dict[int, list[tuple]] = {}
+# one page's quads are asked for by several stages: the first pass, the second
+# pass, tight_box for every block, the leftover cover. Keyed on the page's own
+# pixels, so a copy of the page hits the same entry, and the last few pages are
+# kept instead of the cache being cleared on every call - which made every ask
+# pay the detector's full 8 to 14 seconds again (39 runs for 4 pages, 393 s).
+_cache: "OrderedDict[tuple, list[tuple]]" = OrderedDict()
+_CACHE_PAGES = 8
+
+
+def _page_key(image) -> tuple:
+    small = image.convert("L").resize((16, 16))
+    return (image.size, hashlib.sha1(small.tobytes()).hexdigest())
 
 
 def _get_engine():
@@ -43,9 +56,10 @@ def page_quads(image) -> list[tuple]:
     the polygon the detector returned. A detector failure on one tile is logged
     and skipped, so a page is never lost to it.
     """
-    key = id(image)
+    key = _page_key(image)
     hit = _cache.get(key)
     if hit is not None:
+        _cache.move_to_end(key)
         return hit
     W, H = image.size
     engine = _get_engine()
@@ -69,8 +83,9 @@ def page_quads(image) -> list[tuple]:
         y += TILE_H - OVERLAP
     log.info("text detector: %d line quads on a %dx%d page in %.1f s",
              len(out), W, H, time.time() - t0)
-    _cache.clear()  # one page is in flight at a time; keep only the newest
     _cache[key] = out
+    while len(_cache) > _CACHE_PAGES:
+        _cache.popitem(last=False)
     return out
 
 

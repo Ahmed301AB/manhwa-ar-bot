@@ -4,8 +4,10 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import hashlib
 import logging
 import tempfile
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -539,7 +541,38 @@ def merge_stacked(blocks: list["Block"]) -> list["Block"]:
     return out
 
 
+_BLOCK_CACHE: "OrderedDict[tuple, list]" = OrderedDict()
+_BLOCK_PAGES = 8
+
+
+def _blocks_key(image, cfg) -> tuple:
+    small = image.convert("L").resize((16, 16))
+    return (image.size, hashlib.sha1(small.tobytes()).hexdigest(),
+            float(getattr(cfg, "min_ocr_conf", 0) or 0),
+            float(getattr(cfg, "ocr_scale", 1.0) or 1.0),
+            int(getattr(cfg, "max_blocks_per_page", 0) or 0))
+
+
+def _freeze(blocks: list["Block"]) -> list[tuple]:
+    return [(tuple(b.lines), b.x0, b.y0, b.x1, b.y1, b.conf,
+             [(w.text, w.conf, w.x0, w.y0, w.x1, w.y1) for w in b.words])
+            for b in blocks]
+
+
+def _thaw(frozen: list[tuple]) -> list["Block"]:
+    out = []
+    for lines, x0, y0, x1, y1, conf, words in frozen:
+        out.append(Block(lines=list(lines), x0=x0, y0=y0, x1=x1, y1=y1, conf=conf,
+                         words=[Word(*w) for w in words]))
+    return out
+
+
 def find_blocks(image: Image.Image, cfg) -> list[Block]:
+    key = _blocks_key(image, cfg)
+    hit = _BLOCK_CACHE.get(key)
+    if hit is not None:
+        _BLOCK_CACHE.move_to_end(key)
+        return _thaw(hit)
     # Every line the detector found is read on its own. This replaces the tiled
     # whole-page pass, which missed rows and glued neighbours together by
     # position; the tile path stays as the fallback for a page the detector
@@ -555,7 +588,11 @@ def find_blocks(image: Image.Image, cfg) -> list[Block]:
         if blocks:
             blocks = merge_stacked(merge_same_row(blocks))
             blocks.sort(key=lambda b: (b.y0, b.x0))
-            return blocks[: cfg.max_blocks_per_page]
+            blocks = blocks[: cfg.max_blocks_per_page]
+            _BLOCK_CACHE[key] = _freeze(blocks)
+            while len(_BLOCK_CACHE) > _BLOCK_PAGES:
+                _BLOCK_CACHE.popitem(last=False)
+            return _thaw(_BLOCK_CACHE[key])
     words = ocr_words(image, min_conf=cfg.min_ocr_conf, scale=getattr(cfg, "ocr_scale", 1.0))
     # a row that crosses a tile edge is read twice, and the two reads land on the
     # same ink: one word, one entry, the higher confidence kept
