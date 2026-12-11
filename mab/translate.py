@@ -130,7 +130,14 @@ CONTEXT_NOTE = """You will receive a JSON array of objects. Each object has thre
 
 Translate only "line". Use "before" and "after" to keep the dialogue flowing: when "line" continues a sentence from "before", translate it as that continuation (do not repeat what "before" said), and when "after" continues the sentence, end "line" so that the next bubble can carry on naturally. Never copy any part of "before" or "after" into your output.
 
-Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
+Answer with a JSON object holding one key, "lines", whose value is an array of strings: one Arabic line per input object, same order, nothing else. This is the exact shape, with an empty before and after:
+
+input:
+[{"before": "", "line": "STEP BACK.", "after": ""}, {"before": "STEP BACK.", "line": "SHE IS MINE.", "after": ""}]
+output:
+{"lines": ["تراجع.", "إنها لي."]}
+
+Never answer with the input objects, never leave a line field empty unless the English was too garbled to read, and never add a key other than "lines"."""
 
 MAX_CHARS = 6000
 
@@ -318,7 +325,9 @@ class Translator:
         self._split_budget: int = int(os.environ.get("TRANSLATE_SPLIT_BUDGET", "120") or 120)
         self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
-        self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE + "\n\nWrite plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks)."
+        _rules = re.sub(r"You will receive a JSON array of strings\..*$", "", self.prompt, flags=re.S).strip()
+        self.prompt_ctx = (_rules + "\n\n" + CONTEXT_NOTE + "\n\n"
+                           "Write plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks).")
         self.fallback_used = 0
         # one session per thread: pages are lettered concurrently, and a
         # requests.Session is not meant to be shared across threads
