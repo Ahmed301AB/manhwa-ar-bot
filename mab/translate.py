@@ -300,35 +300,48 @@ class _Coalescer:
                 job.event.set()
 
 
+_ARABIC_CH = re.compile(r"[\u0621-\u064A]")
 _LATIN_IN = re.compile(r"[A-Za-z]")
 _LONE_AR = re.compile(r"(?:^|\s)([\u0621-\u064A]{1,2})(?=\s|$)")
 # words that are meant to stand alone: "يا ساموراي تشان" is not a broken line
 _LONE_OK = {"يا", "و", "لا", "ما", "هل", "من", "في", "أن", "إن", "أو", "لم", "لن",
-            "قد", "ثم", "بل", "كل", "هو", "هي", "هم", "أنا", "ال", "إذ", "أي", "كم"}
+            "قد", "ثم", "بل", "كل", "هو", "هي", "هم", "أنا", "ال", "إذ", "أي", "كم",
+            "مع", "عن", "على", "إلى", "به", "له", "لك", "بي", "لي", "شيء", "أين",
+            "كيف", "لماذا", "متى", "هنا", "هناك", "نعم", "لا.", "أنت", "أنتم"}
 
 
 def reject_reason(src: str, dst: str) -> str:
     """Why a translation is not usable, or "" when it is.
 
-    The free models answer a short line with a name out of thin air ("I have"
-    became علي), a truncated word ("my new piece" became تني), or a line so far
-    from the source that it is not a translation. Each of those is caught here
-    and retried once on another pool; a line that fails twice keeps its English,
-    because a reported missing line beats nonsense in a bubble.
+    Two rules were fighting the prompt: a line that keeps a proper noun in Latin
+    is what the prompt asks for, so Latin letters alone are not a fault, and a
+    one-word Arabic line like "مع" is a line, not a stray token. What is caught
+    here is a line with no Arabic in it at all, a line whose Arabic is a
+    fragment of a longer source, and a stray short token in a line that came
+    back shorter than the source it was given.
     """
-    if not (dst or "").strip():
+    src = src or ""
+    dst = (dst or "").strip()
+    if not dst:
         return "empty"
-    if _LATIN_IN.search(dst):
-        return "latin letters in the arabic"
-    for m in _LONE_AR.finditer(dst):
-        if m.group(1) not in _LONE_OK:
-            return "a one or two letter word standing alone: %r" % m.group(1)
-    sw = len((src or "").split())
+    ar = len(_ARABIC_CH.findall(dst))
+    if ar == 0:
+        return "no arabic at all"
+    sw = len(src.split())
     dw = len(dst.split())
+    # a line that is mostly Latin is the model handing the English back
+    if ar < 0.4 * max(1, len(dst.replace(" ", ""))) and _LATIN_IN.search(dst):
+        return "mostly latin, not arabic"
     if sw >= 2 and dw * 4 <= sw:
         return "far too short for the source (%d words for %d)" % (dw, sw)
     if sw <= 2 and dw >= 8:
         return "far too long for the source (%d words for %d)" % (dw, sw)
+    # a short token standing alone is only suspicious in a line that came back
+    # shorter than the source: "مع" alone is a translation of "with"
+    if dw < sw:
+        for m in _LONE_AR.finditer(dst):
+            if m.group(1) not in _LONE_OK:
+                return "a one or two letter word standing alone: %r" % m.group(1)
     return ""
 
 

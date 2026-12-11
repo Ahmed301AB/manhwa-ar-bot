@@ -883,6 +883,14 @@ def _leftover_ink_pass(img, orig, regions, paint_boxes, number, rep, drawn=()) -
             ix1, iy1 = min(x1 - x0, qx1 - x0), min(y1 - y0, qy1 - y0)
             if ix1 > ix0 and iy1 > iy0:
                 dark[iy0:iy1, ix0:ix1] = False
+        # Nothing that has changed since the untouched page is swept: the
+        # Arabic, the paint and any earlier cover are all "changed", and
+        # covering them is what ate letters on chapter 40 pages 6 and 8. The
+        # sweep exists for ink that is still exactly as the artist drew it.
+        changed = np.abs(cur - src) > 6
+        if changed.any():
+            dark = dark & ~changed
+            bright = bright & ~changed
         left = dark | bright
         if int(left.sum()) < 60:
             continue

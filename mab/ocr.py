@@ -567,6 +567,40 @@ def _thaw(frozen: list[tuple]) -> list["Block"]:
     return out
 
 
+def _iou_boxes(a, b) -> float:
+    ix = max(0, min(a.x1, b.x1) - max(a.x0, b.x0))
+    iy = max(0, min(a.y1, b.y1) - max(a.y0, b.y0))
+    inter = ix * iy
+    if inter == 0:
+        return 0.0
+    union = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - inter
+    return inter / max(union, 1)
+
+
+def dedupe_quads(blocks: list["Block"]) -> list["Block"]:
+    """Two quads over the same line are one line.
+
+    The detector sometimes returns two boxes over one piece of lettering, and
+    joining them put the same sentence in a balloon twice (chapter 40 pages 1
+    and 11: the sentence, then the sentence again). The higher-confidence box
+    is kept, and a box that overlaps a kept one is dropped.
+    """
+    kept: list[Block] = []
+    for b in sorted(blocks, key=lambda x: -x.conf):
+        twin = None
+        for k in kept:
+            if _iou_boxes(b, k) > 0.35:
+                twin = k
+                break
+        if twin is not None:
+            log.info("dropped a duplicate quad %s over %r (kept %r)",
+                     (b.x0, b.y0, b.x1, b.y1), (b.text or "")[:30], (twin.text or "")[:30])
+            continue
+        kept.append(b)
+    kept.sort(key=lambda b: (b.y0, b.x0))
+    return kept
+
+
 def find_blocks(image: Image.Image, cfg) -> list[Block]:
     key = _blocks_key(image, cfg)
     hit = _BLOCK_CACHE.get(key)
@@ -586,7 +620,7 @@ def find_blocks(image: Image.Image, cfg) -> list[Block]:
     if quads:
         blocks = [b for b in (_ocr_quad(image, q, cfg) for q in quads) if b is not None]
         if blocks:
-            blocks = merge_stacked(merge_same_row(blocks))
+            blocks = merge_stacked(merge_same_row(dedupe_quads(blocks)))
             blocks.sort(key=lambda b: (b.y0, b.x0))
             blocks = blocks[: cfg.max_blocks_per_page]
             _BLOCK_CACHE[key] = _freeze(blocks)
