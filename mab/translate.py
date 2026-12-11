@@ -474,8 +474,13 @@ class Translator:
         # A dry day must cost a couple of minutes, not the chapter's whole
         # budget: once this passes, no pool is asked again and the lines that
         # are still English ship with the count in the note.
-        self._translate_deadline = time.time() + float(
-            os.environ.get("TRANSLATE_TIME_BUDGET_S", "600") or 600)
+        # No wall clock by default. A live pool that is merely slow must never
+        # cost a balloon; the run stops when every pool is spent, which is what
+        # protects a dry day, and the workflow's own 45 minutes is the outer
+        # limit. An explicit TRANSLATE_TIME_BUDGET_S still works when someone
+        # wants a hard cap for an experiment.
+        _cap = (os.environ.get("TRANSLATE_TIME_BUDGET_S", "") or "").strip()
+        self._translate_deadline = (time.time() + float(_cap)) if _cap else None
         self.dead_pools: list[str] = []
         self._strikes: dict[str, int] = {}
         self._benched_until: dict[str, float] = {}
@@ -586,7 +591,7 @@ class Translator:
         all waiting the shortest wait is paid here, once, instead of failing the
         batch.
         """
-        if time.time() > self._translate_deadline:
+        if self._translate_deadline is not None and time.time() > self._translate_deadline:
             if not getattr(self, "_budget_logged", False):
                 self._budget_logged = True
                 log.warning("translate budget spent: no pool is asked again, the lines "
@@ -612,7 +617,8 @@ class Translator:
                     return None
                 # never sleep past the budget: a benched pool that comes back in
                 # two minutes is no use when the chapter has one minute left
-                if soonest[0] > self._translate_deadline:
+                if (self._translate_deadline is not None
+                        and soonest[0] > self._translate_deadline):
                     self._note_all_dead()
                     return None
                 wait = max(0.5, min(soonest[0] - now, 90.0))

@@ -4135,6 +4135,28 @@ def _manual_blocks(number: int) -> list:
     return out
 
 
+def _text_density(img: Image.Image) -> float:
+    """How much lettering a page carries, measured on a thumbnail.
+
+    Dark strokes that sit in a light surround are text; hatching, shading and
+    flat art are not. It is a proxy, and it is only used to decide which page a
+    late stop may cost, never whether a line is dialogue.
+    """
+    try:
+        t = img.convert("L")
+        w = 200
+        t = t.resize((w, max(1, int(t.height * w / t.width))))
+        a = np.asarray(t).astype(np.int16)
+        dark = a < 130
+        if not dark.any():
+            return 0.0
+        from scipy import ndimage
+        light = ndimage.uniform_filter((a > 165).astype(np.float32), size=9) > 0.55
+        return float((dark & light).mean())
+    except Exception:  # noqa: BLE001 - a score is never worth failing a page for
+        return 0.0
+
+
 def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                  debug_dir: Path | None = None, verify: bool = False,
                  stats: dict | None = None) -> list[Image.Image]:
@@ -4487,9 +4509,33 @@ def run(
 
         skipped_budget = 0
         try:
-            for i, src in enumerate(sources, start=1):
+            # The workflow kills the job at forty-five minutes, so a late stop
+            # is always possible. When it comes, the pages that keep their
+            # English should be the quiet ones: the densest pages are started
+            # first, and the PDF is still written in page order.
+            order = list(range(len(sources)))
+            if len(order) > 4:
+                scored: list[tuple[float, int]] = []
+                for _idx in order:
+                    try:
+                        _im = (Image.open(sources[_idx]).convert("RGB") if image_paths
+                               else download_one(sources[_idx], cfg, referer))
+                    except Exception:  # noqa: BLE001 - a page that will not load scores 0
+                        scored.append((0.0, _idx))
+                        continue
+                    try:
+                        scored.append((_text_density(_im), _idx))
+                    finally:
+                        _im.close()
+                scored.sort(key=lambda t: (-t[0], t[1]))
+                order = [idx for _, idx in scored]
+                log.info("page order by text density: %s",
+                         [(i + 1, round(d, 3)) for d, i in scored])
+            _started = 0
+            for _o in order:
+                i, src = _o + 1, sources[_o]
                 if time.time() >= deadline:
-                    skipped_budget = total - (i - 1)
+                    skipped_budget = total - _started
                     log.warning(
                         "budget spent: %d of %d pages started, %d never started; "
                         "writing the pages that are done so they can be read",
@@ -4522,6 +4568,7 @@ def run(
                 seen[thumb] = i
                 used += 1
                 lrep, ltim = Report(), {}
+                _started += 1
                 queue.append((i, used, pool.submit(_work, img, lrep, ltim, used), lrep, ltim))
                 timings["download"] += time.time() - _t
                 _drain()
@@ -4569,6 +4616,9 @@ def run(
         if not page_files:
             raise RuntimeError("no usable page images")
         rep.pages_in_pdf = len(page_files)
+        # pages finish in whatever order the pool managed: the file order is
+        # the page order, always
+        page_files.sort()
         _tp = time.time()
         out = pdf.build_pdf_files(page_files, out_path)
         timings["pdf"] = time.time() - _tp
