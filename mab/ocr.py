@@ -528,6 +528,7 @@ def _ocr_quad(image: Image.Image, quad, cfg, scale: float = 2.0):
         except Exception:  # noqa: BLE001 - the 2x read still stands
             hi = ""
         hi_toks = hi.split()
+        _unclean = False
         if hi_toks:
             fixed = list(toks)
             for j, tok in enumerate(toks):
@@ -544,6 +545,13 @@ def _ocr_quad(image: Image.Image, quad, cfg, scale: float = 2.0):
                 if num:
                     fixed[j] = num
                     log.info("number read again at 3x: %r -> %r", tok, num)
+                else:
+                    _unclean = True
+                    log.warning("a number-shaped token could not be read cleanly at 3x: "
+                                "%r (3x gave %r); the line is left as drawn", tok, cand)
+            if _unclean:
+                # a wrong number in dialogue is worse than an English balloon
+                return None
             text = " ".join(fixed).strip()
     return Block(lines=[text], x0=x0, y0=y0, x1=x1, y1=y1,
                  conf=sum(w.conf for w in words) / len(words), words=words)
