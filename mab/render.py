@@ -517,6 +517,44 @@ def _safe_rect(win, box, limit=None, paper: float = 0.9):
     return (nx0, ny0, nx1, ny1)
 
 
+def _max_rect(mask, step: int = 4):
+    """The largest all-True rectangle in `mask`, as (x0, y0, x1, y1) or None.
+
+    The balloon's interior is the boundary the lettering has to live inside, and
+    the largest rectangle that fits it is the box the fit should be given. A
+    bounding rectangle is not the balloon: its corners are the ring, and a line
+    fitted to it runs out through the outline (p1's last word under the bubble,
+    p13's first line above it). Searched on a coarse grid, then the caller
+    verifies the result by measuring the letters it actually draws.
+    """
+    h, w = mask.shape
+    if h < 8 or w < 8:
+        return None
+    small = mask[::step, ::step]
+    sh, sw = small.shape
+    heights = np.zeros(sw, dtype=np.int32)
+    best = None
+    best_area = 0
+    for y in range(sh):
+        heights = np.where(small[y], heights + 1, 0)
+        stack: list[tuple[int, int]] = []
+        for x in range(sw + 1):
+            cur = int(heights[x]) if x < sw else 0
+            start = x
+            while stack and stack[-1][1] > cur:
+                sx, shh = stack.pop()
+                area = shh * (x - sx)
+                if area > best_area:
+                    best_area = area
+                    best = (sx, y - shh + 1, x, y + 1)
+                start = sx
+            stack.append((start, cur))
+    if best is None:
+        return None
+    x0, y0, x1, y1 = best
+    return (x0 * step, y0 * step, min(w, x1 * step), min(h, y1 * step))
+
+
 def _paper_rect(win, box, paper: float = 0.98):
     """The largest rectangle inside the paper that still holds the box's centre.
 
@@ -775,6 +813,45 @@ def draw_arabic(
                 spill = _spill(draw, fitted, box, win)
                 log.info("p%d: box rebuilt inside the bubble paper %s, spill now %.0f%%",
                          number, rect, spill * 100)
+    # Fit, never clip. The balloon's inside decides the box: the largest
+    # rectangle its paper holds, then smaller rings of it, and the block is
+    # fitted to the first one where the letters it would actually draw touch
+    # nothing outside. Before this the box came from the quad, the fit followed
+    # it, and the clip chopped what hung over the ring, which is how p1's last
+    # word ended up under the bubble and p13's first line above it.
+    if _closed is not None:
+        try:
+            _ox, _oy, _m = _closed
+            _mr = _max_rect(_m)
+            if _mr:
+                _mrx0, _mry0, _mrx1, _mry1 = _mr
+                _mcx = (_mrx0 + _mrx1) / 2.0
+                _mcy = (_mry0 + _mry1) / 2.0
+                _pick = None
+                for _sc in (1.0, 0.92, 0.84, 0.76, 0.68, 0.6):
+                    _hw = (_mrx1 - _mrx0) * _sc / 2.0
+                    _hh = (_mry1 - _mry0) * _sc / 2.0
+                    _cand = (int(_ox + _mcx - _hw), int(_oy + _mcy - _hh),
+                             int(_ox + _mcx + _hw), int(_oy + _mcy + _hh))
+                    if _cand[2] - _cand[0] < 20 or _cand[3] - _cand[1] < 12:
+                        continue
+                    _f2 = fit(draw, text, font_path, _cand[2] - _cand[0],
+                              _cand[3] - _cand[1], min_size=5, max_size=400)
+                    if _f2 is None:
+                        continue
+                    _s2 = _spill(draw, _f2, _cand, win)
+                    if _pick is None or _s2 < _pick[0]:
+                        _pick = (_s2, _cand, _f2)
+                    if _s2 <= 0.0:
+                        break
+                if _pick is not None and _pick[0] < spill:
+                    spill, box, fitted = _pick[0], _pick[1], _pick[2]
+                    x0, y0, x1, y1 = box
+                    box_w, box_h = x1 - x0, y1 - y0
+                    log.info("p%d: box refitted inside the balloon paper %s, spill now %.0f%%: %r",
+                             number, box, spill * 100, text[:30])
+        except Exception as _exc:  # noqa: BLE001 - the stages below still run
+            log.warning("p%d: the balloon fit failed: %s", number, _exc)
     if spill > 0.005:
         log.warning("p%d: arabic sat %.0f%% outside the bubble paper, shrinking: %r",
                     number, spill * 100, text[:40])

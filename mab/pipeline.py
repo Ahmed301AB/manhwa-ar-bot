@@ -1616,9 +1616,16 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 # 30% English residue on a box that holds no English at all.
                 try:
                     _pa = 1.0
-                    _c0 = np.asarray(orig.convert("L"))[b.y0:b.y1, b.x0:b.x1]
+                    # Paper, not just light: the lettering ground in these scans
+                    # is neutral grey (channel spread 0), and a character's skin
+                    # is bright and coloured. Counting bright pixels alone read a
+                    # cheek as paper, which is how chapter 39 page 13 lettered
+                    # the OCR crumb "mat" as "حصيرة" across a face.
+                    _c0 = np.asarray(orig.convert("RGB"))[b.y0:b.y1, b.x0:b.x1].astype(np.int16)
                     if _c0.size:
-                        _pa = float((_c0 > 175).mean())
+                        _lo = _c0.min(axis=2)
+                        _hi = _c0.max(axis=2)
+                        _pa = float(((_lo > 175) & ((_hi - _lo) <= 18)).mean())
                     _sig = 0
                     _inb = bool(bubbles and _inside_bubble(orig, b.box, bubbles))
                     if not _inb:
@@ -1627,6 +1634,17 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                         _sig += 1
                     if _pa < 0.35:
                         _sig += 1
+                    # A crumb is one short word, and a crumb that is not on paper
+                    # or not inside a balloon is a false detection, not a line:
+                    # it is dropped before it costs a translation call or a quad.
+                    _t = (b.text or "").strip()
+                    _crumb = (len(re.findall(r"[A-Za-z]", _t)) <= 6 and " " not in _t)
+                    if _crumb and (_pa < 0.35 or not _inb):
+                        rep.skipped_sfx += 1
+                        log.info("crumb not on paper in a balloon, dropped before "
+                                 "translation: %r (bubble=%s, paper=%.2f)",
+                                 _t[:40], _inb, _pa)
+                        continue
                     if _sig >= 2:
                         rep.skipped_sfx += 1
                         log.info("artwork, dropped before translation: %r (bubble=%s, "
