@@ -163,7 +163,7 @@ def fast_page() -> bool:
     """
     return (os.environ.get("PAGE_FAST", "0") or "0").strip().lower() in ("1", "true", "yes")
 
-from . import bubble, fetch, ocr, pdf, render
+from . import bubble, detect, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
 from .translate import TranslationUnavailable, Translator
 
@@ -1875,8 +1875,19 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         # ended up next to the Arabic. Growing the block to its bubble first
         # means the cover and the Arabic both use the bubble's own area.
         # the line's own OCR box, before it is grown to its bubble: the erase
-        # uses it to decide whether a joined mark sits where the English is
+        # uses it to decide whether a joined mark sits where the English is.
+        # The word box is loose and on this scan it reaches into a character's
+        # hair, so the detector's own line quad replaces it whenever one is
+        # found inside the block: the quad hugs the letters, and both the erase
+        # and the fit use it.
         _ocr_box = (blk.x0, blk.y0, blk.x1, blk.y1)
+        _tight = detect.tight_box(orig if orig is not None else img, _ocr_box)
+        if _tight is not None and _tight[2] > _tight[0] and _tight[3] > _tight[1]:
+            if (_tight[2] - _tight[0]) * (_tight[3] - _tight[1]) < 0.9 * (
+                    _ocr_box[2] - _ocr_box[0]) * (_ocr_box[3] - _ocr_box[1]):
+                log.info("p%d: line quad %s replaces the word box %s for %r",
+                         number, _tight, _ocr_box, (blk.text or "")[:40])
+            _ocr_box = _tight
         _inner = None
         if cfg.provider != "none" and bubbles:
             _reg = _bubble_region_for(blk.box, bubbles)
@@ -1960,6 +1971,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                              min(img.width, blk.x1 + _gx), min(img.height, blk.y1 + _gy))
                     # The strokes inside the line's own quad, and nothing else.
                     _quad = tuple(getattr(blk, "pre_wipe_box", None) or blk.box)
+                    _quad = detect.tight_box(orig, _quad) or _quad
                     _clean, _killed = _erase_quad_ink(covered[0], orig, _quad)
                     if _killed:
                         log.info("p%d: erased %d px of strokes inside the line quad %s",

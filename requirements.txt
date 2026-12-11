@@ -6,3 +6,4 @@ numpy>=1.24
 arabic_reshaper>=3.0
 python-bidi>=0.4
 scipy>=1.10
+rapidocr-onnxruntime>=1.4
