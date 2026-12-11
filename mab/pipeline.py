@@ -4218,7 +4218,21 @@ def run(
         # that was rejected on 8 Dec. Every line gets its solo retries inside the
         # page loop; whatever is left after the last page fails the chapter with
         # a count, and no PDF is built.
+        # the lines the page loop lost get one more pass before the chapter is
+        # judged: a pool that was busy at page nine has had minutes to come back
+        # by the time the last page is drawn
+        try:
+            _rq = getattr(translator, "retry_untranslated", None)
+            if _rq is not None:
+                _rq()
+        except Exception as _exc:  # noqa: BLE001 - a retry must never end the run
+            log.warning("re-queue failed: %s", _exc)
         missed = getattr(translator, "untranslated", None) or []
+        _why = (getattr(translator, "last_reason", "") or "").strip()
+        if missed and _why:
+            # the count is in the note already; the reason is what tells a reader
+            # whether to wait for tomorrow's quota or to look at the pages
+            rep.notes.append(f"{len(missed)} سطر لسه إنجليزي — السبب: {_why[:90]}")
         # a line no pool could translate belongs in the PDF's own note, not only
         # in a warning: it is the one place a reader can see what was left out
         for _t in missed:

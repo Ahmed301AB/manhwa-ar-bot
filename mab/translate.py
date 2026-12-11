@@ -269,6 +269,9 @@ class Translator:
         # lines that no engine could translate. The chapter fails on these
         # rather than shipping them still in English.
         self.untranslated: list[str] = []
+        # why the last line went untranslated, in the engine's own words: a
+        # reader of the chapter's note deserves the reason, not only the count
+        self.last_reason: str = ""
         self.style = (os.environ.get("ARABIC_STYLE") or "msa").strip().lower()
         self.prompt = STYLES.get(self.style, PROMPT_MSA)
         self.prompt_ctx = self.prompt + "\n\n" + CONTEXT_NOTE + "\n\nWrite plain Modern Standard Arabic with NO diacritics (no tashkeel, no vowel marks)."
@@ -342,10 +345,11 @@ class Translator:
         here = self.pool
         return any(not self._out(name) for name in self._chain if name != here)
 
-    def _spend(self, pool: str):
+    def _spend(self, pool: str, reason: str = ""):
         """Retire a pool for the chapter on its own quota answer: no way back."""
         with self._pool_lock:
             self._spent.add(pool)
+        self.last_reason = f"{pool}: {reason}".strip(": ") or f"{pool}: out of quota"
         return self._advance()
 
     def _bench(self, pool: str, reason: str = ""):
@@ -367,6 +371,8 @@ class Translator:
             dropped = strikes >= 3
             if dropped:
                 self._dropped.add(pool)
+        if reason:
+            self.last_reason = f"{pool}: {reason}"[:160]
         if dropped:
             log.warning("%s is dropped for the chapter: %d turns and no success (%s)",
                         pool, strikes, reason[:120])
@@ -1022,7 +1028,7 @@ class Translator:
             # than failing a request per batch
             problem = spec.problem() if spec is not None else ""
             if problem:
-                nxt = self._spend(here)
+                nxt = self._spend(here, problem)
                 if nxt is None:
                     raise RuntimeError(f"{here} cannot be used ({problem})") from None
                 log.warning("%s cannot be used (%s); the next %d line(s) go to %s",
@@ -1034,7 +1040,7 @@ class Translator:
                 self._last_ok = self._pool
                 return out
             except PoolSpent as exc:
-                nxt = self._spend(exc.pool)
+                nxt = self._spend(exc.pool, exc.detail)
                 if nxt is None:
                     raise RuntimeError(str(exc)) from None
                 log.warning(
@@ -1136,6 +1142,49 @@ class Translator:
             return ""
         first = out[0] if isinstance(out, list) else out
         return first if isinstance(first, str) else ""
+
+    def retry_untranslated(self, rounds: int = 2, budget_s: float = 240.0) -> int:
+        """Re-queue the lines that came out of the page loop with no Arabic.
+
+        A line fails once because the pool answering at that moment was busy or
+        out of quota, not because the line is untranslatable: on chapter 38, 165
+        of 211 bubbles stayed English and every one of them was a pool failure.
+        So the lost lines get another pass at the end of the run, when the pools
+        that were cooling down have had minutes to come back. Two rounds, a wall
+        clock budget, and no repeats: a line that fails again is left alone and
+        named in the note. Returns how many lines came back.
+        """
+        if not self.untranslated:
+            return 0
+        started = time.time()
+        got_back = 0
+        for _ in range(max(1, int(rounds))):
+            pending = [t for t in self.untranslated if _LATIN_WORD.search(t or "")]
+            if not pending:
+                break
+            log.info("re-queueing %d line(s) no pool answered the first time", len(pending))
+            for t in pending:
+                if time.time() - started > budget_s:
+                    log.warning("re-queue stopped after %.0fs with %d line(s) still English",
+                                budget_s, len(self.untranslated))
+                    return got_back
+                if self._is_down():
+                    return got_back
+                try:
+                    got = self.rescue_line(t)
+                except Exception as exc:  # noqa: BLE001 - one line must not end the run
+                    log.warning("re-queue of %r failed: %s", t[:40], exc)
+                    continue
+                if got and _ARABIC.search(got):
+                    self.cache[self._key(t)] = got
+                    self.fallback_used += 1
+                    got_back += 1
+                    if t in self.untranslated:
+                        self.untranslated.remove(t)
+            self._save_cache()
+        if got_back:
+            log.info("re-queue brought back %d line(s)", got_back)
+        return got_back
 
     def rescue_line(self, text: str) -> str:
         """Ask each pool in the chain once for this one line, then give up.
