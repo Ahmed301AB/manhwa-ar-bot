@@ -5,7 +5,10 @@ URLs. Add a new site by adding a key here; nothing else in the pipeline changes.
 """
 from __future__ import annotations
 
+import logging
 import re
+
+log = logging.getLogger(__name__)
 
 # toongod.one (and its mirror domains) keeps pages on a separate image CDN:
 #   https://ozstat.<something>/<shard>/storage/chapters/<series>_<chapter>__v-.../0001.jpg
