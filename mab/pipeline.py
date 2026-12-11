@@ -1302,16 +1302,27 @@ def _erase_quad_ink(img, orig, quad, grow=3):
     if x1 - x0 < 8 or y1 - y0 < 8:
         return img, 0
     crop = a[y0:y1, x0:x1]
+    rgb = np.asarray(img.convert("RGB"))[y0:y1, x0:x1].astype(np.int16)
+    sat = rgb.max(axis=2) - rgb.min(axis=2)
     paper = float(np.median(crop))
     thr = _otsu(crop.astype(np.uint8))
     if paper >= 110:
         strokes = (crop < thr) & (crop < paper - 25)
     else:
         strokes = (crop > thr) & (crop > paper + 25)
+    # Lettering in these scans is neutral grey by construction; the drawing is
+    # not. Measured on chapter 38 page 2: three ordinary balloons and the
+    # SCATTER balloon all have a mean channel spread of 0.0 over their letters
+    # (p90 0.0), while the hair that a box-based erase painted white twice has
+    # 31.3 (p90 59). The box may be as loose as it likes - a stroke that is not
+    # neutral is not lettering.
+    strokes &= sat <= 12
     if int(strokes.sum()) < 20:
         return img, 0
     m = ndimage.binary_dilation(strokes, iterations=max(1, int(grow)))
     m &= (crop < paper - 10) if paper >= 110 else (crop > paper + 10)
+    # the rim may be lighter than the stroke but it may not be colour
+    m &= sat <= 22
     if int(m.sum()) < 20:
         return img, 0
     arr = np.array(img)
