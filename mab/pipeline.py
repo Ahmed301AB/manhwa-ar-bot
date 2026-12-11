@@ -1909,6 +1909,10 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
     for _k, _idxs in _regions.items():
         _units.extend((_k, _m) for _m in _split_balloons(_idxs))
     for _key, _members in _units:
+        if _PAINTED_REGIONS.get((number, _key)):
+            log.info("p%d: balloon at %s is already lettered, second block left out: %r",
+                     number, _key, (jobs[_members[0]][0].text or "")[:40])
+            continue
         _why = ""
         if _key in dirty:
             # the balloon was not cleared: English stays, no Arabic goes in
@@ -1964,6 +1968,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                               region=_region_of(_box, bubbles), number=number,
                               ceiling=_ceil, orig_arr=_gray(orig), guard_box=_guard):
             rep.translated += len(_members)
+            _PAINTED_REGIONS[(number, _key)] = True
             drawn.append(_box)
             for _i in _members:
                 _DRAWN[(number, tuple(jobs[_i][0].box))] = True
@@ -3190,6 +3195,13 @@ _PREDRAWN: dict = {}
 # reads the untouched source page and skips these: a box that was lettered
 # has its English gone by definition, so it is not a bubble to rescue.
 _DRAWN: dict = {}
+
+# A balloon is lettered once. The first block to paint it marks its region here,
+# and every later block in the same balloon is left out: a second pass that
+# overwrites the first is never an improvement, whatever it says (page 23's
+# lower balloon came back as "هل أنت لا ترتدي الموقع؟" over a better line that
+# named the tracking device).
+_PAINTED_REGIONS: dict = {}
 
 
 def _bubble_region_for(box, regions):
