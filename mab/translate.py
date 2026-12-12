@@ -1797,7 +1797,22 @@ class Translator:
                         if t not in self.untranslated:
                             self.untranslated.append(t)
                         continue
-                for (i, src), dst in zip(chunk, translated):
+                # A batch can come back short, or in Latin transliteration
+                # instead of Arabic: the model answered some of the lines and
+                # skipped the rest. Asking again for only the missing lines is
+                # cheaper than the gate refusing them, and splitting them in half
+                # down to single lines is what gets an answer at all.
+                _pairs = list(zip(chunk, translated))
+                _missing = [(i, src) for (i, src), dst in _pairs
+                            if not (dst or "").strip() or not _ARABIC.search(dst or "")]
+                if (0 < len(_missing) < len(chunk) and not self._is_down()
+                        and self._split_calls < self._split_budget):
+                    self._split_calls += 1
+                    log.info("%d of %d line(s) came back empty or not in Arabic; "
+                             "asking again for just those", len(_missing), len(chunk))
+                    queue[:0] = [_missing]
+                    _pairs = [pr for pr in _pairs if pr[0] not in _missing]
+                for (i, src), dst in _pairs:
                     dst = (dst or "").strip() or src
                     why = reject_reason(src, dst)
                     if why:
