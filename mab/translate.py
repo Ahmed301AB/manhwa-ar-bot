@@ -1707,11 +1707,11 @@ class Translator:
         # one request never carries more lines than the provider is known to
         # answer inside its output cap: cloudflare truncated every reply that ran
         # long, and a truncated reply is a page with no Arabic on it
-        # A page is one scene, so it goes in one request where the provider can
-        # carry it: the model then sees the sentence flow instead of translating
-        # each bubble blind. A reply that runs long is halved and asked again
-        # below, so a bigger batch costs a retry at worst, never a lost line.
-        step = max(1, min(40, max(20, int(getattr(self.pool_spec, "batch", 20) or 20) * 2)))
+        # The scene travels in the prompt, not in a bigger batch: doubling the
+        # batch was measured on chapter 42 and cost four and a half times the
+        # wall clock (1090 s against 237 s for the same two pages) for no gain in
+        # balloons, because long replies are truncated and halved into retries.
+        step = max(1, min(20, int(getattr(self.pool_spec, "batch", 20) or 20)))
         for start in range(0, len(todo), step):
             first = todo[start : start + step]
             lines = [t for _, t in first]
