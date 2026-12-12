@@ -407,6 +407,28 @@ def reject_reason(src: str, dst: str) -> str:
     # twice inside one bubble)
     if sw >= 4 and dw >= 2.2 * sw:
         return "the line repeats itself (%d words for %d)" % (dw, sw)
+    # A digit the source does not have is an invented number, whatever its
+    # shape: chapter 44 lettered "0 كيف عديمة الفائدة! كم هو عديم الفائدة" for a
+    # line with no digit in it at all.
+    src_digits = re.findall(r"\d", src)
+    dst_digits = re.findall(r"\d", dst)
+    if len(dst_digits) > len(src_digits):
+        return "a digit the source does not have"
+    # A two-word phrase said twice inside one line is the repeat the prompt
+    # forbids, and the ratio test above misses it when the line is short:
+    # "كيف عديمة الفائدة! كم هو عديم الفائدة" repeats "عديم الفائدة" twice.
+    # A word of four letters or more said twice inside one balloon is the
+    # stutter the model falls into on a broken source: "عديمة الفائدة ... عديم
+    # الفائدة". Comparing whole words missed it because the two differ by one
+    # letter, so the comparison is on the first four letters of each word.
+    seen: dict[str, int] = {}
+    for w in dst.split():
+        key = re.sub(r"[^\u0600-\u06ff]", "", w)[:4]
+        if len(key) < 3:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] >= 2:
+            return "the same word is said twice in one line"
     # A transliteration ("LETS GO" -> "ليتس جو") cannot be told from a correct
     # short translation ("هيا بنا") by word count alone: both are two short
     # Arabic words for a two-word English line. The rule is left out until there
@@ -921,6 +943,10 @@ class Translator:
 
     def _gemini(self, texts: list[str]) -> list[str]:
         last = ""
+        # the pool this path belongs to, fixed at entry: the rotation can move
+        # while the model walk runs, and taking the name at log time made a
+        # Gemini model look like a groq call
+        here = self.pool
         # a refused model is waited out, not written off: the whole chapter used
         # to lose its engine because one burst answer was read as a spent day
         budget = float(os.environ.get("TRANSLATE_429_BUDGET", "180") or 180)
@@ -947,8 +973,7 @@ class Translator:
                         json=self._gemini_body(model, texts),
                         timeout=120,
                     )
-                    self._count_call(model, "translate", r.status_code,
-                                     pool=self._pools[self._pool].name)
+                    self._count_call(model, "translate", r.status_code, pool=here)
                     if r.status_code == 429:
                         raw = (r.text or "")
                         delay = self._retry_delay(r)
