@@ -737,7 +737,7 @@ class Translator:
                    "gemini-3.5-flash-lite", "gemini-flash-latest",
                    "gemini-4-hydrogen", "gemma-4-31b-it")
 
-    def _count_call(self, model: str, kind: str, status) -> None:
+    def _count_call(self, model: str, kind: str, status, pool: str | None = None) -> None:
         calls = getattr(self, "calls", None)
         if calls is None:
             calls = self.calls = {"total": 0, "ok": 0, "by_model": {}}
@@ -746,7 +746,11 @@ class Translator:
             calls["ok"] += 1
         key = f"{model}:{kind}:{status}"
         calls["by_model"][key] = calls["by_model"].get(key, 0) + 1
-        log.info("%s call #%d %s %s -> HTTP %s", self.pool, calls["total"], kind, model, status)
+        # the pool that was actually asked, not whatever the rotation has moved
+        # on to by the time the reply is logged: the two diverged and made the
+        # log read like a pool asking another provider's model
+        log.info("%s call #%d %s %s -> HTTP %s", pool or self.pool, calls["total"],
+                 kind, model, status)
 
     @staticmethod
     def _retry_delay(r) -> int:
@@ -1268,7 +1272,7 @@ class Translator:
                     last = f"{tmo} read timeout(s) in a row"
                     break
                 continue
-            self._count_call(prov.model, "translate", r.status_code)
+            self._count_call(prov.model, "translate", r.status_code, pool=prov.name)
             if r.status_code == 200:
                 try:
                     data = r.json()
