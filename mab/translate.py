@@ -136,6 +136,8 @@ CONTEXT_NOTE = """You will receive a JSON array of objects. Each object has thre
 
 Translate only "line". Use "before" and "after" to keep the dialogue flowing: when "line" continues a sentence from "before", translate it as that continuation (do not repeat what "before" said), and when "after" continues the sentence, end "line" so that the next bubble can carry on naturally. Never copy any part of "before" or "after" into your output.
 
+These objects are one page of a comic, in reading order, and they are one scene. Read them as a scene before you translate any of them: a word that looks wrong on its own is usually right in the sentence next to it ("one of the best swordsmen in Japan" must not become "one of the best jurors"). Keep the same term for the same thing across the whole page, and keep every name spelled the same way from the first bubble to the last.
+
 Reply with a JSON array of strings of exactly the same length, same order, nothing else."""
 
 MAX_CHARS = 6000
@@ -1589,6 +1591,70 @@ class Translator:
 
     STUB_LINE = "هذا نص تجريبي لفحص الرسم فقط"
 
+    # words that are capitalised because they start a sentence, not because
+    # they are a name
+    NAME_STOP = {
+        "the", "this", "that", "these", "those", "what", "when", "where", "who",
+        "why", "how", "you", "your", "yours", "his", "her", "hers", "they",
+        "them", "their", "she", "he", "but", "and", "not", "now", "then",
+        "there", "here", "just", "come", "get", "look", "wait", "yes", "oh",
+        "ah", "my", "our", "all", "one", "two", "three", "kill", "stop", "go",
+        "do", "did", "does", "is", "are", "was", "were", "have", "has", "had",
+        "will", "would", "can", "could", "should", "if", "so", "because",
+        "for", "with", "from", "into", "about", "after", "before", "again",
+        "still", "even", "only", "very", "too", "also", "well", "okay", "sir",
+        "mister", "mr", "mrs", "miss", "please", "thank", "thanks", "sorry",
+        "damn", "hell", "god", "what", "who", "huh", "hey", "yeah", "no",
+        "man", "boy", "girl", "kid", "guys", "everyone", "someone", "nobody",
+    }
+
+    def _harvest_names(self, texts: list[str]) -> list[str]:
+        """The proper nouns this page carries, so one spelling can be pinned."""
+        seen: list[str] = []
+        for t in texts:
+            for w in re.findall(r"\b[A-Z][a-z]{2,}\b", t or ""):
+                if w.lower() in self.NAME_STOP:
+                    continue
+                if w not in seen:
+                    seen.append(w)
+        return seen
+
+    def _names_note(self, texts: list[str]) -> str:
+        """Pin one Arabic spelling per name, once per chapter.
+
+        A name is translated once, in a tiny call of its own, and then travels
+        with every later request so page 17 spells it the way page 1 did.
+        """
+        if getattr(self, "_pinning", False):
+            return ""
+        names = getattr(self, "names", None)
+        if names is None:
+            names = self.names = {}
+        new = [n for n in self._harvest_names(texts) if n not in names]
+        if new:
+            self._pinning = True
+            saved = self.prompt_ctx
+            try:
+                self.prompt_ctx = (
+                    "You are given character and place names from a comic. Write each one "
+                    "in Arabic letters the way an Arabic translator of this comic would "
+                    "spell it, transliterating the sound. Keep the order. Reply with a "
+                    "JSON array of strings of exactly the same length, nothing else.")
+                got = self.translate(new)
+            except Exception as exc:  # noqa: BLE001 - names are a nicety, not a gate
+                log.warning("name pin failed: %s", exc)
+                got = []
+            finally:
+                self.prompt_ctx = saved
+                self._pinning = False
+            for n, a in zip(new, got or []):
+                if a and a.strip():
+                    names[n] = a.strip()
+        if not names:
+            return ""
+        return ("\n\nSpell every one of these names exactly like this, every time it "
+                "appears: " + ", ".join(f"{k} = {v}" for k, v in sorted(names.items())[:40]))
+
     def translate(self, texts: list[str]) -> list[str]:
         """Translate a list of lines, preserving order. Failures fall back to the English."""
         if (self._provider or "").strip().lower() == "stub":
@@ -1601,6 +1667,20 @@ class Translator:
             c = clean_numbers(t)
             cleaned.append(t if c is None else c)
         texts = cleaned
+        _names_note = ""
+        try:
+            _names_note = self._names_note(texts)
+        except Exception as _exc:  # noqa: BLE001
+            log.warning("name list unavailable: %s", _exc)
+        _saved_prompt = self.prompt_ctx
+        if _names_note:
+            self.prompt_ctx = _saved_prompt + _names_note
+        try:
+            return self._translate_inner(texts)
+        finally:
+            self.prompt_ctx = _saved_prompt
+
+    def _translate_inner(self, texts: list[str]) -> list[str]:
         result = [""] * len(texts)
         todo: list[tuple[int, str]] = []
         for i, t in enumerate(texts):
@@ -1623,7 +1703,11 @@ class Translator:
         # one request never carries more lines than the provider is known to
         # answer inside its output cap: cloudflare truncated every reply that ran
         # long, and a truncated reply is a page with no Arabic on it
-        step = max(1, min(20, int(getattr(self.pool_spec, "batch", 20) or 20)))
+        # A page is one scene, so it goes in one request where the provider can
+        # carry it: the model then sees the sentence flow instead of translating
+        # each bubble blind. A reply that runs long is halved and asked again
+        # below, so a bigger batch costs a retry at worst, never a lost line.
+        step = max(1, min(40, max(20, int(getattr(self.pool_spec, "batch", 20) or 20) * 2)))
         for start in range(0, len(todo), step):
             first = todo[start : start + step]
             lines = [t for _, t in first]
