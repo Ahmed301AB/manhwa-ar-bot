@@ -460,7 +460,10 @@ class Translator:
         self.cache_path = Path(cfg.workdir) / "cache" / "translations.json"
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         self.cache: dict[str, str] = {}
-        if self.cache_path.exists():
+        # a run that is testing the prompt must not read answers the old prompt
+        # produced: TRANSLATE_NO_CACHE=1 starts from nothing and saves nothing
+        self.no_cache = (os.environ.get("TRANSLATE_NO_CACHE", "") or "").strip() not in ("", "0", "false", "False")
+        if self.cache_path.exists() and not self.no_cache:
             try:
                 self.cache = json.loads(self.cache_path.read_text("utf-8"))
             except Exception:  # noqa: BLE001
@@ -675,7 +678,8 @@ class Translator:
     def _save_cache(self):
         with self._cache_lock:
             try:
-                self.cache_path.write_text(json.dumps(self.cache, ensure_ascii=False), "utf-8")
+                if not getattr(self, "no_cache", False):
+                    self.cache_path.write_text(json.dumps(self.cache, ensure_ascii=False), "utf-8")
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not write translation cache: %s", exc)
 

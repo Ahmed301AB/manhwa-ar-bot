@@ -119,6 +119,9 @@ jobs:
           # some sites show a chapter only to a signed-in reader: the session
           # lives in a repository secret, never in the code
           MANHUATOP_COOKIE: ${{ secrets.MANHUATOP_COOKIE }}
+          # set this repository variable to 1 to test a prompt change without the
+          # answers the old prompt left in the cache
+          TRANSLATE_NO_CACHE: ${{ vars.TRANSLATE_NO_CACHE }}
           TRANSLATE_PROVIDER: ${{ github.event.client_payload.provider || inputs.provider || 'cloudflare' }}
           # a provider that is not in mab/providers.py needs nothing but these:
           # set them as repository variables (and the key as a secret) and the
