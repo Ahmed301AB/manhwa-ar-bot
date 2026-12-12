@@ -1269,21 +1269,11 @@ class Translator:
                              usage.get("completion_tokens"), usage.get("total_tokens"))
                 parsed = _parse_array(raw, len(texts))
                 if parsed:
-                    self._bad_answers = 0
                     return parsed
-                # An empty object, an empty array, or prose with no lines in it is
-                # one bad answer to one batch, not a dead pool. It is handed back
-                # as empty lines so the caller splits the batch and asks again,
-                # and only three of them in a row cost the pool its place.
-                self._bad_answers = getattr(self, "_bad_answers", 0) + 1
-                log.warning("%s: no usable lines in the reply (%d in a row) for %d line(s); "
-                            "reply was: %r", prov.name, self._bad_answers, len(texts),
-                            (raw or "")[:200])
-                if self._bad_answers >= 3:
-                    self._bad_answers = 0
-                    self._bench(prov.name, "three unusable answers in a row")
-                    break
-                return [""] * len(texts)
+                last = f"{prov.name} did not return a usable JSON array"
+                log.warning("%s: no usable JSON array for %d line(s); reply was: %r",
+                            prov.name, len(texts), (raw or "")[:400])
+                break
             if r.status_code in (401, 403):
                 raise RuntimeError(
                     f"{prov.name} rejected the API key (HTTP {r.status_code}). "
@@ -1815,20 +1805,13 @@ class Translator:
                 _pairs = list(zip(chunk, translated))
                 _missing = [(i, src) for (i, src), dst in _pairs
                             if not (dst or "").strip() or not _ARABIC.search(dst or "")]
-                if (_missing and len(chunk) > 1 and not self._is_down()
+                if (0 < len(_missing) < len(chunk) and not self._is_down()
                         and self._split_calls < self._split_budget):
                     self._split_calls += 1
                     log.info("%d of %d line(s) came back empty or not in Arabic; "
                              "asking again for just those", len(_missing), len(chunk))
-                    if len(_missing) == len(chunk):
-                        # nothing usable at all: halve it, the way an unusable
-                        # reply is halved, so the next ask is smaller
-                        mid = len(chunk) // 2
-                        queue[:0] = [_missing[:mid], _missing[mid:]]
-                        _pairs = []
-                    else:
-                        queue[:0] = [_missing]
-                        _pairs = [pr for pr in _pairs if pr[0] not in _missing]
+                    queue[:0] = [_missing]
+                    _pairs = [pr for pr in _pairs if pr[0] not in _missing]
                 for (i, src), dst in _pairs:
                     dst = (dst or "").strip() or src
                     why = reject_reason(src, dst)
