@@ -6,6 +6,10 @@ on:
         description: One model id to probe twice, instead of the whole list
         required: false
         default: ""
+      cfprobe:
+        description: A Cloudflare model id to ask once on each account, then list the models
+        required: false
+        default: ""
       whoami:
         description: Print the Cloudflare account name and owner email for each key
         required: false
@@ -44,6 +48,16 @@ jobs:
           CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
           WORKDIR: /tmp/manhwa-bot
         run: python scripts/chain_check.py
+
+      - name: Which cloudflare account serves which model
+        if: ${{ inputs.cfprobe != '' }}
+        env:
+          TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
+          CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
+          CF1_ID: da85d778f56a137e11d4d0407418a4d1
+          CF2_ID: c733e975f1e5d5d4d7895c13bc27b61d
+          CF_MODEL: ${{ inputs.cfprobe }}
+        run: python scripts/probe_cf_models.py
 
       - name: Who owns these keys
         if: ${{ inputs.whoami != '' }}
