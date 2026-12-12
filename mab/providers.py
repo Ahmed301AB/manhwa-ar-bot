@@ -83,7 +83,10 @@ PROVIDERS: dict[str, Provider] = {
             "https://api.cloudflare.com/client/v4/accounts/%s/ai/v1"
             % _env("CLOUDFLARE_ACCOUNT_ID") if _env("CLOUDFLARE_ACCOUNT_ID") else ""
         ),
-        model=_env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it"),
+        # Llama 3.3 70B, measured on chapter 42 against gemma-4-26b on the same
+        # two pages: the shout that came out "مما هذا؟!" as Gemma became
+        # "ما هذا بحق الجحيم؟!" here, and the run took 415 s against 2184 s.
+        model=_env("TRANSLATE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
         key_env="TRANSLATE_API_KEY",
         json_mode=True,
         temperature=0.3,
@@ -108,7 +111,8 @@ PROVIDERS: dict[str, Provider] = {
         name="cloudflare2",
         kind="openai",
         base_url=_env("CLOUDFLARE2_BASE_URL"),
-        model=_env("CLOUDFLARE2_MODEL", _env("TRANSLATE_MODEL", "@cf/google/gemma-4-26b-a4b-it")),
+        model=_env("CLOUDFLARE2_MODEL",
+                   _env("TRANSLATE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
         key_env="CLOUDFLARE2_API_KEY",
         rpm=int(_env("TRANSLATE_RPM", "60") or 60),
         # this account never answered on chapter 38: five turns, three read
