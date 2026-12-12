@@ -947,7 +947,8 @@ class Translator:
                         json=self._gemini_body(model, texts),
                         timeout=120,
                     )
-                    self._count_call(model, "translate", r.status_code)
+                    self._count_call(model, "translate", r.status_code,
+                                     pool=self._pools[self._pool].name)
                     if r.status_code == 429:
                         raw = (r.text or "")
                         delay = self._retry_delay(r)
