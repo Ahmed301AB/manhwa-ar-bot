@@ -407,6 +407,10 @@ def reject_reason(src: str, dst: str) -> str:
     # twice inside one bubble)
     if sw >= 4 and dw >= 2.2 * sw:
         return "the line repeats itself (%d words for %d)" % (dw, sw)
+    # A transliteration ("LETS GO" -> "ليتس جو") cannot be told from a correct
+    # short translation ("هيا بنا") by word count alone: both are two short
+    # Arabic words for a two-word English line. The rule is left out until there
+    # is a signal that does not reject the good line with the bad one.
     # the same three words twice inside one line is the repeat, whatever the
     # word count says: Arabic says the same sentence in fewer words
     w = dst.split()
@@ -635,7 +639,11 @@ class Translator:
             strikes = self._strikes.get(pool, 0) + 1
             self._strikes[pool] = strikes
             self._benched_until[pool] = time.time() + min(90.0, 20.0 * strikes)
-            dropped = strikes >= 3
+            # A reply the parser cannot use is a shrug, not a dead pool: the
+            # single-line fallback keeps asking it, and retiring it is what sent
+            # chapter 44's Arabic to the weakest model in the chain.
+            content = "usable" in (reason or "").lower()
+            dropped = strikes >= 3 and not content
             if dropped:
                 self._dropped.add(pool)
         if reason:
@@ -814,9 +822,17 @@ class Translator:
         return s
 
     def _live_models(self, extra=()) -> list:
+        """Only Gemini-family ids: a Gemini pool must never be handed qwen.
+
+        Chapter 44 spent 25 turns on cross-provider asks - "gemini call
+        translate qwen/qwen3.8-27b" answered 400 every time - because the model
+        list was global. A name with a slash in it belongs to another provider.
+        """
         dead = getattr(self, "_dead_models", set())
         out: list = []
         for name in tuple(self.TEXT_MODELS) + tuple(extra) + (self.cfg.gemini_model,):
+            if not name or "/" in name:
+                continue
             if name and name not in out and self._ckey(name) not in dead and not self._cooling(name):
                 out.append(name)
         return out
