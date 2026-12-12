@@ -1763,6 +1763,7 @@ class Translator:
                             self._pool = _i
                             break
             queue: list[list[tuple[int, str]]] = [first[: len(lines)]]
+            _empties = 0
             while queue:
                 chunk = queue.pop(0)
                 payload = self._context_payload(chunk, texts)
@@ -1772,6 +1773,29 @@ class Translator:
                 except Exception as exc:  # noqa: BLE001
                     log.warning("translation failed for %d line(s): %s", len(chunk), exc)
                 if translated is None:
+                    _empties += 1
+                    if _empties > 2 and not self._is_down():
+                        # Two shrugs from the pools on this batch is enough: no
+                        # more halving. Each remaining line is asked on its own,
+                        # rotating the chain between asks, because a single line
+                        # is the one shape this model answers reliably.
+                        log.info("two empty answers on this batch; asking the "
+                                 "remaining %d line(s) one at a time", len(chunk))
+                        for i, src in chunk:
+                            got = ""
+                            try:
+                                self._advance()
+                                got = (self.translate_alone(src) or "").strip()
+                            except Exception as exc:  # noqa: BLE001
+                                log.warning("solo ask failed for %r: %s", src[:40], exc)
+                            if got and not reject_reason(src, got):
+                                result[i] = got
+                                self.cache[self._key(src)] = got
+                            else:
+                                result[i] = src
+                                if src not in self.untranslated:
+                                    self.untranslated.append(src)
+                        continue
                     # Splitting is for a reply that came back unusable, not for a
                     # chain that is down: with every pool retired, ten lines
                     # halved to one would spend the chapter's minutes on calls
