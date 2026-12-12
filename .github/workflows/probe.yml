@@ -6,6 +6,10 @@ on:
         description: One model id to probe twice, instead of the whole list
         required: false
         default: ""
+      whoami:
+        description: Print the Cloudflare account name and owner email for each key
+        required: false
+        default: ""
       chain:
         description: Pools to check, in order, e.g. cloudflare,gemini
         required: false
@@ -40,6 +44,13 @@ jobs:
           CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
           WORKDIR: /tmp/manhwa-bot
         run: python scripts/chain_check.py
+
+      - name: Who owns these keys
+        if: ${{ inputs.whoami != '' }}
+        env:
+          TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
+          CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
+        run: python scripts/whoami_cf.py
 
       # two calls in the same minute: the first says whether the key reaches the
       # model, the second says whether the minute allows more than one
