@@ -635,15 +635,7 @@ class Translator:
             strikes = self._strikes.get(pool, 0) + 1
             self._strikes[pool] = strikes
             self._benched_until[pool] = time.time() + min(90.0, 20.0 * strikes)
-            # A reply the parser cannot use is not a dead pool. Llama 3.3 shrugs
-            # at batches and answers single lines, so dropping it after three
-            # shrugs takes out the only pool that can still work - measured on
-            # chapter 44, where cloudflare went three turns in and the rest of
-            # the chapter had nothing to ask. Content failures bench it and never
-            # retire it; quota answers, 429s, 401/403s, timeouts and connection
-            # errors still do.
-            content = "usable" in (reason or "").lower()
-            dropped = strikes >= 3 and not content
+            dropped = strikes >= 3
             if dropped:
                 self._dropped.add(pool)
         if reason:
