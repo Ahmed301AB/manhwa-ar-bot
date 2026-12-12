@@ -237,6 +237,35 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
             while len(out) < expected:
                 out.append("")
             return out
+    # A model may answer a batch as a stream of objects, one per line, with no
+    # array around them (Llama 3.3 does exactly this). Each object is read on its
+    # own and the texts are kept in the order they arrived.
+    stream: list[str] = []
+    dec = json.JSONDecoder()
+    i = 0
+    n = len(raw)
+    while i < n:
+        while i < n and raw[i] in " \t\r\n,":
+            i += 1
+        if i >= n:
+            break
+        try:
+            val, end = dec.raw_decode(raw, i)
+        except json.JSONDecodeError:
+            stream = []
+            break
+        i = end
+        if isinstance(val, dict):
+            for k in ("line", "text", "translation", "arabic", "ar"):
+                if isinstance(val.get(k), str):
+                    stream.append(val[k].strip())
+                    break
+        elif isinstance(val, str):
+            stream.append(val.strip())
+    if stream and len(stream) <= expected:
+        while len(stream) < expected:
+            stream.append("")
+        return stream
     # last resort: one line per item
     lines = [ln.strip(' -"') for ln in raw.splitlines() if ln.strip()]
     if len(lines) == expected:
