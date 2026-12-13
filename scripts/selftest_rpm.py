@@ -17,6 +17,7 @@ Run: python3 scripts/selftest_rpm.py
 from __future__ import annotations
 
 import json
+import json as _json  # `json` is also the request-body keyword below
 import os
 import sys
 import threading
@@ -73,20 +74,25 @@ class LimitedSession:
         self.hits: list[float] = []
 
     def post(self, url, headers=None, json=None, timeout=None):
+        body = json          # the keyword is named json; the module is _json here
         self.calls += 1
         now = self.clock.time()
         self.hits = [t for t in self.hits if now - t <= 60.0]
         if len(self.hits) >= self.limit:
             self.rate_limited += 1
-            return Resp(429, json.dumps({"error": {"message": "rate limit", "code": 429}}))
+            return Resp(429, _json.dumps({"error": {"message": "rate limit", "code": 429}}))
         self.hits.append(now)
         self.ok += 1
-        asked = json_body_items(json)
+        asked = json_body_items(body)
         # a different line each time: the repeat guard rejects an answer that
         # says the same thing twice, and this test is about calls, not guards
         base = self.ok * 100
-        return Resp(200, json.dumps({"choices": [{"message": {
-            "content": json.dumps([f"سطر {base + i}" for i in range(asked)])}}]}))
+        # no digits anywhere in the answer: the number guard rejects a line whose
+        # numbers do not match the source, and a rejected line is retried twice
+        # and then again by the final gate, which would inflate the call count
+        words = ["واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية"]
+        return Resp(200, _json.dumps({"choices": [{"message": {
+            "content": _json.dumps([words[(base + i) % len(words)] for i in range(asked)])}}]}))
 
 
 def json_body_items(body) -> int:
@@ -135,8 +141,11 @@ def translate_six_batches(provider: str, clock: Clock, limit: int, rpm_override:
         errors: list[str] = []
 
         def page(k: int) -> None:
+            # three batches a page, so the six pages ask more often than the
+            # service allows in a minute: eighteen calls against a limit of twelve
             try:
-                tr.translate([f"line {k}-{i}" for i in range(5)])
+                for b in range(3):
+                    tr.translate([f"line {k}-{b}-{i}" for i in range(5)])
             except Exception as exc:  # noqa: BLE001
                 errors.append(str(exc))
 
@@ -181,7 +190,7 @@ def main() -> int:
           str(old_sess.rate_limited))
     check("asking at the service's own limit is not refused", new_sess.rate_limited == 0,
           str(new_sess.rate_limited))
-    check("the same six batches are answered either way", new_sess.ok >= 6, str(new_sess.ok))
+    check("every batch is answered at the pool's own limit", new_sess.ok >= 18, str(new_sess.ok))
     check("no page lost its lines", not old_err and not new_err,
           f"{old_err[:1]} {new_err[:1]}")
 
