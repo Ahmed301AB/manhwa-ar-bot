@@ -51,6 +51,9 @@ def check(name: str, ok: bool, detail: str) -> None:
         fails.append(name)
 
 
+DOCUMENT_RAISES = {"on": False}
+
+
 class Recorder:
     """The Telegram side, captured instead of sent."""
 
@@ -67,6 +70,8 @@ class Recorder:
         self.edits.append(text)
 
     def document(self, path: Path, caption: str) -> None:
+        if DOCUMENT_RAISES["on"]:
+            raise RuntimeError("telegram sendDocument: HTTP 400 Bad Request")
         self.docs.append((Path(path), caption))
 
 
@@ -255,6 +260,71 @@ def main() -> int:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+    # --- the progress bar must not claim the chapter before the file is sent ---
+    check("lettering stops below 100", job_runner.LETTERING_CAP == 90,
+          str(job_runner.LETTERING_CAP))
+    line90 = job_runner.progress_line(job_runner.LETTERING_CAP, 21, 21, 363)
+    check("the last lettering edit says 90, not 100",
+          "90%" in line90 and "100%" not in line90, line90.replace("\n", " | "))
+    check("the lettering line still carries the page count",
+          "صفحة 21 من 21" in line90, line90.replace("\n", " | "))
+    asm = job_runner.assembly_line()
+    check("assembling and sending is its own visible step",
+          "PDF" in asm and f"{job_runner.ASSEMBLY_PCT}%" in asm and "100%" not in asm,
+          asm.replace("\n", " | "))
+    sfl = job_runner.send_failed_line(RuntimeError("boom"))
+    check("a refused send says the send failed", "ماقدرتش أبعته" in sfl and "boom" in sfl,
+          sfl.replace("\n", " | "))
+
+    work3 = root / "send-fails"
+    work3.mkdir()
+
+    class FakeRep:
+        title = "test chapter"
+        pages_in_pdf = 1
+        pages_downloaded = 1
+        pages_used = 1
+        balloon_regions = 0
+        regions_arabic = 0
+        regions_plain = 0
+        balloons_total = 2
+        balloons_arabic = 2
+        balloons_partial = 0
+        balloons_english = 0
+        balloons_blank = 0
+        late_draws = 0
+        translated = 0
+        blocks = 0
+        leftover_english: list = []
+        dropped: list = []
+        draw_failures: list = []
+        notes: list = []
+        seconds = 1.0
+
+        def summary_ar(self):
+            return "بالونات: 2 · اترجم: 2 · ماترجمش: 0"
+
+    def ok_run(**kw):
+        out = Path(kw["out_path"])
+        out.write_bytes(b"%PDF-1.4 a chapter")
+        rep = FakeRep()
+        rep.pdf_path = str(out)
+        return rep
+
+    DOCUMENT_RAISES["on"] = True
+    try:
+        rec3 = run_main(work3, ok_run,
+                        {"TELEGRAM_BOT_TOKEN": "t", "CHAT_ID": "7", "MESSAGE_ID": "9", "SOURCE": "٥١"})
+    finally:
+        DOCUMENT_RAISES["on"] = False
+    last3 = rec3.edits[-1] if rec3.edits else ""
+    check("a refused send ends on the send failure, not on a completion message",
+          "ماقدرتش أبعته" in last3, last3.replace("\n", " | ")[:110])
+    check("no edit ever showed 100% when the file never arrived",
+          not any("100%" in e for e in rec3.edits), f"{len(rec3.edits)} edits")
+    check("the assembling step was shown before the failed send",
+          any("بجمّع الـPDF" in e for e in rec3.edits), f"{len(rec3.edits)} edits")
 
     print()
     if fails:
