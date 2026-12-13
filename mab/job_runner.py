@@ -136,9 +136,29 @@ def _problem_ar(exc: BaseException) -> str:
                 "باقي الصفحات مترجمة عادي.")
     if "no usable page images" in text:
         return "مقدرتش أنزل صفحات الفصل من الموقع."
+    if "HTTP 4" in text or "HTTP 5" in text:
+        # the fetch answered with an error page: nothing was downloaded at all
+        return "مقدرتش أنزل صفحات الفصل من الموقع."
     if "Time" in text or "timeout" in text.lower():
         return "الوقت خلص قبل ما الفصل يخلص."
-    return "حصلت مشكلة وأنا بترجم، فالملف اللي جاي فيه الصفحات اللي خلصت بس."
+    # no promise of a file here: whether one goes out is decided by whether this
+    # run wrote one, and the caller says so in the message it builds
+    return "حصلت مشكلة وأنا بترجم الفصل."
+
+
+def _balloon_model() -> None:
+    """Say whether the balloon detector's weights are where the report can use them.
+
+    This repository neither carries nor downloads them; without them the message
+    falls back to the pipeline's own balloon counter.
+    """
+    from . import balloons
+    p = balloons.verified()
+    if p is None:
+        log.warning("balloon regions: no detector weights at %s, the message will "
+                    "carry no region count", balloons.model_path())
+    else:
+        log.info("balloon regions: detector at %s", p)
 
 
 def main() -> int:
@@ -163,6 +183,10 @@ def main() -> int:
              len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else "?")
 
     started = time.time()
+    _balloon_model()
+    # The file this run writes, named before anything can fail. A failure must
+    # never send some other chapter's PDF that happens to sit in the same folder.
+    out_path = Path(cfg.workdir) / f"chapter_{int(time.time())}.pdf"
     # say something the second we start: the runner is cold, and two minutes of
     # silence while tesseract installs reads as broken
     chat.edit("⏳ استلمت الشابتر، بجهّز السيرفر السريع وأبدأ الترجمة…")
@@ -187,7 +211,7 @@ def main() -> int:
             source=source or None,
             image_paths=None,
             cfg=cfg,
-            out_path=Path(cfg.workdir) / f"chapter_{int(time.time())}.pdf",
+            out_path=out_path,
             progress=progress,
             # a slice of the chapter, so a real model can be tested on the pages
             # that carry the hard cases for about a fifth of a chapter's neurons
@@ -226,7 +250,16 @@ def main() -> int:
             f"- seconds: {time.time() - started:.1f}\n"
             f"- title: {rep.title}\n"
             f"- pages in pdf: {rep.pages_in_pdf} (strips downloaded {rep.pages_downloaded}, used {rep.pages_used})\n"
-            f"- bubbles: {rep.translated}/{rep.blocks} translated\n"
+            f"- balloon regions (approx, touching count once): "
+            f"{rep.balloon_regions} (arabic drawn {rep.regions_arabic}, "
+            f"left plain {rep.regions_plain})\n"
+            f"- dialogue balloons detected: {rep.balloons_total} (arabic drawn "
+            f"{rep.balloons_arabic}, arabic not drawn "
+            f"{rep.balloons_total - rep.balloons_arabic}: mixed "
+            f"{rep.balloons_partial}, left english {rep.balloons_english}, "
+            f"blank {rep.balloons_blank}; late-line draws outside the balloon "
+            f"count {rep.late_draws})\n"
+            f"- ocr blocks lettered: {rep.translated}/{rep.blocks}\n"
             f"- leftover english: {len(rep.leftover_english)}, dropped images: {len(rep.dropped)}, draw failures: {len(rep.draw_failures)}\n"
             f"- pdf: {size_mb:.1f} MB\n"
         )
@@ -236,17 +269,18 @@ def main() -> int:
         _summary(f"### chapter failed after {time.time() - started:.1f}s\n\n```\n{exc}\n```")
         # Whatever was lettered is already on disk: the pipeline writes its PDF
         # before it judges the chapter. A hard stop with nothing delivered is
-        # worse than a chapter that comes out with holes in it, so the file goes
-        # out with a plain-Arabic note saying what is missing.
+        # worse than a chapter that comes out with holes in it, so this run's own
+        # file goes out with a plain-Arabic note saying what is missing.
+        # When the run never reached the PDF there is nothing to send: a PDF left
+        # in the workdir by an earlier chapter is not this chapter, and sending it
+        # would be a wrong chapter under a note about holes.
         problem = _problem_ar(exc)
         sent = False
         try:
-            made = sorted((q for q in Path(cfg.workdir).glob("*.pdf") if q.stat().st_size > 0),
-                          key=lambda q: q.stat().st_mtime, reverse=True)
-            if made:
-                final = Path(cfg.workdir) / ("ناقص_" + made[0].name)
-                if final != made[0]:
-                    made[0].rename(final)
+            if out_path.exists() and out_path.stat().st_size > 0:
+                final = Path(cfg.workdir) / ("ناقص_" + out_path.name)
+                if final != out_path:
+                    out_path.rename(final)
                 caption = (
                     "⚠️ الفصل نزل ناقص\n"
                     f"{problem}\n"

@@ -65,6 +65,34 @@ def _bar(pct: int, width: int = 10) -> str:
     return "\u2593" * filled + "\u2591" * (width - filled)
 
 
+def dispatch_failed_text(problem: str, detail: str = "") -> str:
+    """What the reader sees when the chapter could not be handed to the runner.
+
+    Three different things can stop the hand-off and only one of them is a setup
+    problem. Saying "the GitHub link is broken" when the connection dropped sends
+    him to check a token that was fine, and hides that the chapter may have been
+    dispatched anyway.
+    """
+    if problem == "network":
+        return (
+            "❌ الاتصال بجيتهاب اتقطع وأنا ببعت الشابتر، فمش متأكد إنه اتبعت ولا لأ.\n"
+            "مش هبعته تاني من نفسي عشان مايتنفذش مرتين. استنى دقيقة وابعتلي رقم الشابتر تاني، "
+            "ولو كان اتبعت هتلاقي الشريط بيتحرك في الرسالة دي."
+        )
+    if problem == "refused":
+        code = f" (HTTP {detail})" if detail else ""
+        return (
+            f"❌ جيتهاب رفض طلب الشابتر{code}.\n"
+            "التوكن أو الريبو مش مسموح لهم يشغّلوا الـworkflow، وده اللي لازم يتظبط. "
+            "ابعتلي رقم الشابتر تاني بعد ما يتظبط."
+        )
+    return (
+        "❌ مش قادر أبعت الشابتر للسيرفر اللي بيترجم.\n"
+        "الربط بجيتهاب مش شغال (GITHUB_DISPATCH_TOKEN أو GITHUB_REPO على Render)، "
+        "ولازم يتظبط قبل ما الشابتر يشتغل. ابعتلي رقم الشابتر تاني بعد ما يتظبط."
+    )
+
+
 class Bot:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -77,6 +105,11 @@ class Bot:
         self.albums: dict[str, list] = {}
         self.album_lock = threading.Lock()
         self.busy = threading.Lock()
+        # why the last hand-off to the runner did not take the job: "unconfigured",
+        # "network" or "refused". A connection reset is not a broken token, and the
+        # reader gets a different message for each.
+        self.dispatch_problem = ""
+        self.dispatch_detail = ""
         self.last_images: dict[int, list[Path]] = {}
         self.series_file = Path(cfg.workdir) / "series.json"
         self.series = self._load_series()
@@ -288,6 +321,7 @@ class Bot:
         token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
         repo = os.environ.get("GITHUB_REPO", "").strip()
         if not (token and repo and source):
+            self.dispatch_problem, self.dispatch_detail = "unconfigured", ""
             return False
         payload = {
             "chat_id": chat_id,
@@ -312,12 +346,16 @@ class Bot:
                 timeout=25,
             )
         except Exception as exc:  # noqa: BLE001 - fall back to local work
+            # the request may have reached GitHub before the connection broke, so
+            # this is not a configuration problem and must not be retried blindly
             log.warning("remote dispatch failed: %s", exc)
+            self.dispatch_problem, self.dispatch_detail = "network", type(exc).__name__
             return False
         if r.status_code in (201, 204):
             log.info("dispatched chapter to %s for chat %s: %r", repo, chat_id, source)
             return True
         log.warning("remote dispatch refused: HTTP %s %s", r.status_code, r.text[:300])
+        self.dispatch_problem, self.dispatch_detail = "refused", str(r.status_code)
         return False
 
     def handle_job(self, chat_id: int, source: str | None, image_paths: list[str] | None):
@@ -362,12 +400,11 @@ class Bot:
                 # A chapter on this host's tenth of a CPU takes ten minutes and has
                 # ended with no PDF before. Never start it: say the hand-off failed
                 # so the first thing the reader sees is the reason, not a slow death.
-                log.error("remote dispatch failed for chat %s: not lettering locally", chat_id)
+                log.error("remote dispatch failed for chat %s (%s): not lettering locally",
+                          chat_id, self.dispatch_problem or "unknown")
                 self.edit(
                     chat_id, message_id,
-                    "❌ مش قادر أبعت الشابتر للسيرفر اللي بيترجم.\n"
-                    "الربط بجيتهاب مش شغال (GITHUB_DISPATCH_TOKEN أو GITHUB_REPO على Render)، "
-                    "ولازم يتظبط قبل ما الشابتر يشتغل. ابعتلي رقم الشابتر تاني بعد ما يتظبط.",
+                    dispatch_failed_text(self.dispatch_problem, self.dispatch_detail),
                 )
                 return
 
