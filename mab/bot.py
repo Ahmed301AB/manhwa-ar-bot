@@ -93,6 +93,12 @@ def dispatch_failed_text(problem: str, detail: str = "") -> str:
     )
 
 
+# same rule as the runner: the bar stops at 90 while lettering, and the chapter
+# is only done once Telegram has taken the file
+LETTERING_CAP = 90
+ASSEMBLY_PCT = 95
+
+
 class Bot:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -375,9 +381,10 @@ class Bot:
 
             def progress(i, total):
                 # a bar instead of silence, but never more than one edit per 10%
-                # AND 6 seconds: whichever of the two is rarer
+                # AND 6 seconds: whichever of the two is rarer. It stops at
+                # LETTERING_CAP: pages being done is not the chapter being done.
                 total = max(1, int(total or 1))
-                pct = int(round(100 * i / total))
+                pct = min(LETTERING_CAP, int(round(LETTERING_CAP * i / total)))
                 now = time.time()
                 if i < total and (pct - last["pct"] < 10 or now - last["at"] < 6):
                     return
@@ -430,7 +437,22 @@ class Bot:
                 f"✅ خلصت: {html.escape(rep.title or 'الشابتر')}\n"
                 f"{html.escape(rep.summary_ar())}"
             )
-            self.send_document(chat_id, final, caption)
+            self.edit(
+                chat_id, message_id,
+                f"📦 خلصت الترجمة، بجمّع الـPDF وأبعته… {ASSEMBLY_PCT}%\n"
+                f"{_bar(ASSEMBLY_PCT)}\n"
+                "الرسالة دي هتتغيّر لما الملف يوصل.",
+            )
+            try:
+                self.send_document(chat_id, final, caption)
+            except Exception as exc:  # noqa: BLE001 - the send is the last thing that can fail
+                log.exception("sending the chapter failed")
+                self.edit(
+                    chat_id, message_id,
+                    "❌ الفصل خلص بس ماقدرتش أبعته على تليجرام.\n"
+                    "<code>" + html.escape(str(exc))[:200] + "</code>",
+                )
+                return
             self.edit(chat_id, message_id, caption)
             # keep the translated pages around in case the user asks for images
             debug = Path(self.cfg.workdir) / "pages"

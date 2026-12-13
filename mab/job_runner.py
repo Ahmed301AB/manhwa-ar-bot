@@ -28,6 +28,32 @@ log = logging.getLogger("mab.job_runner")
 API = "https://api.telegram.org/bot{token}/{method}"
 
 
+# The bar must never say the chapter is done before the file is in the reader's
+# hands. Lettering stops at 90, assembling and sending has its own step, and the
+# completion message replaces the bar only once Telegram has taken the document.
+LETTERING_CAP = 90
+ASSEMBLY_PCT = 95
+
+
+def progress_line(pct: int, page: int, total: int, seconds: int) -> str:
+    """The line the reader watches while the pages are lettered."""
+    return (f"⏳ بترجم الفصل… {pct}%\n{_bar(pct)}\n"
+            f"صفحة {page} من {total} — {seconds} ثانية")
+
+
+def assembly_line() -> str:
+    """The step between the last page and the file arriving: say it out loud."""
+    return (f"📦 خلصت الترجمة، بجمّع الـPDF وأبعته… {ASSEMBLY_PCT}%\n"
+            f"{_bar(ASSEMBLY_PCT)}\n"
+            "الرسالة دي هتتغيّر لما الملف يوصل.")
+
+
+def send_failed_line(exc: BaseException) -> str:
+    """The file was built and Telegram refused it: never leave the bar at 100."""
+    return ("❌ الفصل خلص بس ماقدرتش أبعته على تليجرام.\n"
+            "<code>" + html.escape(str(exc))[:200] + "</code>")
+
+
 def _bar(pct: int, width: int = 10) -> str:
     """A text progress bar: ten blocks, filled to the percentage."""
     pct = max(0, min(100, int(pct)))
@@ -197,14 +223,15 @@ def main() -> int:
 
     def progress(i, total):
         # a bar instead of silence, but never more than one edit per 10%
-        # AND 6 seconds: whichever of the two is rarer
+        # AND 6 seconds: whichever of the two is rarer. The bar stops at
+        # LETTERING_CAP: the pages being done is not the chapter being done.
         total = max(1, int(total or 1))
-        pct = int(round(100 * i / total))
+        pct = min(LETTERING_CAP, int(round(LETTERING_CAP * i / total)))
         now = time.time()
         if i < total and (pct - last["pct"] < 10 or now - last["at"] < 6):
             return
         last["pct"], last["at"] = pct, now
-        chat.edit(f"⏳ بترجم الفصل… {pct}%\n{_bar(pct)}\nصفحة {i} من {total} — {int(now - started)} ثانية")
+        chat.edit(progress_line(pct, i, total, int(now - started)))
 
     try:
         rep = run(
@@ -234,7 +261,15 @@ def main() -> int:
             f"✅ خلصت: {html.escape(rep.title or 'الشابتر')}\n"
             f"{html.escape(rep.summary_ar())}"
         )
-        chat.document(final, caption)
+        # the file exists: the assembling step says so before the upload starts
+        chat.edit(assembly_line())
+        try:
+            chat.document(final, caption)
+        except Exception as exc:  # noqa: BLE001 - the send is the last thing that can fail
+            log.exception("sending the chapter failed")
+            chat.edit(send_failed_line(exc))
+            return 1
+        # only now is it done, and the completion message is what the reader keeps
         chat.edit(caption)
         _notify_done(
             "✅ التعديلات خلصت.\n"
