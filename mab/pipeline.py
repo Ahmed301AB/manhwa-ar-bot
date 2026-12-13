@@ -4687,7 +4687,11 @@ def run(
                 used += 1
                 lrep, ltim = Report(), {}
                 _started += 1
-                queue.append((i, used, pool.submit(_work, img, lrep, ltim, used), lrep, ltim))
+                # the page's own number travels with it: it names the strip files the
+                # PDF is built from, and it keys the per-page source fixes. `used` is a
+                # count of accepted pages in processing order, which is not the page
+                # number as soon as pages are worked in any other order.
+                queue.append((i, i, pool.submit(_work, img, lrep, ltim, i), lrep, ltim))
                 timings["download"] += time.time() - _t
                 _drain()
             if skipped_budget:
