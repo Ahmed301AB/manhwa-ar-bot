@@ -165,14 +165,64 @@ class Bot:
             log.warning("gemini key check failed: %s", exc)
 
     # -------------------------------------------------------------------- series
+    # the mapping of chat to series page, kept in the repo as well as on this
+    # host: the host's disk does not survive being replaced, and a lost file used
+    # to mean a plain chapter number quietly fell back to another site
+    SERIES_STATE_PATH = "state/series.json"
+
+    def _series_repo(self) -> tuple[str, str]:
+        return (
+            (os.environ.get("GITHUB_DISPATCH_TOKEN") or "").strip(),
+            (os.environ.get("GITHUB_REPO") or "").strip(),
+        )
+
+    @staticmethod
+    def _repo_headers(token: str) -> dict:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
     def _load_series(self) -> dict[int, str]:
         try:
             raw = json.loads(self.series_file.read_text("utf-8"))
+            found = {int(k): str(v) for k, v in raw.items() if str(v).startswith("http")}
+            if found:
+                return found
+        except Exception:  # noqa: BLE001 - a missing or broken file means "ask the repo"
+            pass
+        found = self._load_series_from_repo()
+        if found:
+            self.series = found
+            self._save_series_local()
+            log.info("series store: read %d choice(s) back from %s",
+                     len(found), self.SERIES_STATE_PATH)
+        return found
+
+    def _load_series_from_repo(self) -> dict[int, str]:
+        token, repo = self._series_repo()
+        if not token or not repo:
+            return {}
+        try:
+            r = self.session.get(
+                f"https://api.github.com/repos/{repo}/contents/{self.SERIES_STATE_PATH}",
+                headers=self._repo_headers(token), timeout=15,
+            )
+            if r.status_code == 404:
+                return {}
+            if r.status_code != 200:
+                log.warning("series store: HTTP %s reading %s", r.status_code,
+                            self.SERIES_STATE_PATH)
+                return {}
+            import base64
+            raw = json.loads(base64.b64decode(r.json().get("content") or "").decode("utf-8"))
             return {int(k): str(v) for k, v in raw.items() if str(v).startswith("http")}
-        except Exception:  # noqa: BLE001 - a missing or broken file just means "default"
+        except Exception as exc:  # noqa: BLE001 - the local file still works
+            log.warning("series store: could not read the durable copy: %s", exc)
             return {}
 
-    def _save_series(self) -> None:
+    def _save_series_local(self) -> None:
         try:
             self.series_file.parent.mkdir(parents=True, exist_ok=True)
             self.series_file.write_text(
@@ -180,6 +230,38 @@ class Bot:
             )
         except Exception as exc:  # noqa: BLE001 - the choice still works until a restart
             log.warning("could not save series choice: %s", exc)
+
+    def _save_series_to_repo(self) -> None:
+        """Mirror the mapping into the repo, so a replaced host reads it back."""
+        token, repo = self._series_repo()
+        if not token or not repo:
+            return
+        import base64
+        body = json.dumps({str(k): v for k, v in self.series.items()}, ensure_ascii=False,
+                          indent=1, sort_keys=True)
+        url = f"https://api.github.com/repos/{repo}/contents/{self.SERIES_STATE_PATH}"
+        try:
+            cur = self.session.get(url, headers=self._repo_headers(token), timeout=15)
+            sha = cur.json().get("sha") if cur.status_code == 200 else None
+            payload = {
+                "message": "the series each chat reads",
+                "content": base64.b64encode(body.encode("utf-8")).decode("ascii"),
+                "branch": "main",
+            }
+            if sha:
+                payload["sha"] = sha
+            r = self.session.put(url, headers=self._repo_headers(token), json=payload, timeout=20)
+            if r.status_code in (200, 201):
+                log.info("series store: mirrored to %s", self.SERIES_STATE_PATH)
+            else:
+                log.warning("series store: mirror refused HTTP %s %s", r.status_code,
+                            (r.text or "")[:200])
+        except Exception as exc:  # noqa: BLE001 - never block a choice on the mirror
+            log.warning("series store: mirror failed: %s", exc)
+
+    def _save_series(self) -> None:
+        self._save_series_local()
+        self._save_series_to_repo()
 
     def series_for(self, chat_id: int) -> str:
         return self.series.get(chat_id) or self.cfg.default_series_url

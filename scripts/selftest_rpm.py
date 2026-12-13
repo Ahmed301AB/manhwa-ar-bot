@@ -70,6 +70,7 @@ class LimitedSession:
         self.limit = limit
         self.n_lines = n_lines
         self.calls = 0
+        self.stamps: list[float] = []
         self.rate_limited = 0
         self.ok = 0
         self.hits: list[float] = []
@@ -78,6 +79,7 @@ class LimitedSession:
         body = json          # the keyword is named json; the module is _json here
         self.calls += 1
         now = self.clock.time()
+        self.stamps.append(now)
         self.hits = [t for t in self.hits if now - t <= 60.0]
         if len(self.hits) >= self.limit:
             self.rate_limited += 1
@@ -271,8 +273,21 @@ def main() -> int:
           f"{old_sess.rate_limited} refused, {old_sess.ok} answered")
     print(f"      at 12 a minute (new): {new_sess.calls} call(s), "
           f"{new_sess.rate_limited} refused, {new_sess.ok} answered")
-    check("asking faster than the service allows is refused", old_sess.rate_limited > 0,
-          str(old_sess.rate_limited))
+    def busiest_minute(stamps: list[float]) -> int:
+        """The most calls this pool was given inside any sixty seconds."""
+        best = 0
+        for i, t0 in enumerate(stamps):
+            best = max(best, len([t for t in stamps[i:] if t - t0 <= 60.0]))
+        return best
+
+    # the old pacing let 30 calls a minute through; the service's own limit is
+    # 12. How many of them get refused depends on how the threads interleave, so
+    # the refusal count is printed rather than asserted: the deterministic fact is
+    # how many calls the pacing allows in a minute.
+    check("the old pacing allowed more than the service's limit in a minute",
+          busiest_minute(old_sess.stamps) > 12, str(busiest_minute(old_sess.stamps)))
+    check("the new pacing never exceeds the service's own limit in a minute",
+          busiest_minute(new_sess.stamps) <= 12, str(busiest_minute(new_sess.stamps)))
     check("asking at the service's own limit is not refused", new_sess.rate_limited == 0,
           str(new_sess.rate_limited))
     check("every call is answered at the pool's own limit",
