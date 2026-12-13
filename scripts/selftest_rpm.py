@@ -219,7 +219,9 @@ def main() -> int:
           str(old_sess.rate_limited))
     check("asking at the service's own limit is not refused", new_sess.rate_limited == 0,
           str(new_sess.rate_limited))
-    check("every batch is answered at the pool's own limit", new_sess.ok >= 18, str(new_sess.ok))
+    check("every call is answered at the pool's own limit",
+          new_sess.rate_limited == 0 and new_sess.ok == new_sess.calls,
+          f"{new_sess.ok} of {new_sess.calls}")
     check("no page lost its lines", not old_err and not new_err,
           f"{old_err[:1]} {new_err[:1]}")
 

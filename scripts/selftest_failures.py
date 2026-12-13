@@ -335,6 +335,16 @@ def main() -> int:
           tr.reject_reason("SHAME ON YOU AND IT IS CHARLOTTES CHEEROMAN", spelled_out)
           == "transliteration, not arabic prose",
           tr.reject_reason("x", spelled_out))
+    # a short word that is a word: chapter 55 lost 32 answers to "ها" being read
+    # as an OCR fragment, and every one of them cost three calls and an English
+    # line on the page
+    check("a shout that becomes a real short Arabic word is not refused",
+          tr.reject_reason("TAKE IT", "ها") == "", tr.reject_reason("TAKE IT", "ها"))
+    check("an interjection is not refused either",
+          tr.reject_reason("ARGH", "آه") == "", tr.reject_reason("ARGH", "آه"))
+    check("a two-letter fragment is still refused",
+          tr.reject_reason("TAKE IT NOW", "بج") != "",
+          tr.reject_reason("TAKE IT NOW", "بج"))
     check("the detector sees it as transliteration, not prose",
           tr.looks_transliterated(spelled_out), spelled_out[:40])
     good = ["أنت تقلق على أغرب الأشياء، اذهب فحسب!",
