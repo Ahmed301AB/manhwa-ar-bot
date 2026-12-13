@@ -177,6 +177,35 @@ def main() -> int:
     check("a pool that declares no limit takes the environment's number",
           loose is None or loose.rpm == 30, f"rpm={getattr(loose, 'rpm', None)}")
 
+    # --- a request with no lines is never sent ------------------------------
+    # chapter 55 spent 206 of its 422 answered calls on empty requests that came
+    # back {"lines": []}: each cost a call, a stumble, a cool-down and a retry.
+    quiet_clock = Clock()
+    import mab.translate as T2
+    saved = T2.time
+    T2.time = types.SimpleNamespace(time=quiet_clock.time, sleep=quiet_clock.sleep)
+    try:
+        cfg = replace(Config.load(), provider="groq", chain=["groq"],
+                      workdir="/tmp/selftest-rpm")
+        empty = _Metered(cfg)
+        sess = LimitedSession(quiet_clock, limit=10 ** 6, n_lines=1)
+        empty.session_for_test = sess
+        got = empty._translate_chunk([])
+        check("an empty batch returns nothing", got == [], str(got))
+        check("an empty batch makes no call at all", sess.calls == 0, str(sess.calls))
+        got2 = empty.translate(["", "  "])
+        check("lines that are all empty make no call either",
+              got2 == ["", ""] and sess.calls == 0, f"{got2} calls={sess.calls}")
+        # the coalescer path: several pages asking for nothing at once
+        os.environ["TRANSLATE_COALESCE"] = "0.05"
+        empty._co = None
+        got3 = empty._ask_shared([])
+        check("a coalesced empty ask makes no call", got3 == [] and sess.calls == 0,
+              f"{got3} calls={sess.calls}")
+        os.environ["TRANSLATE_COALESCE"] = "0"
+    finally:
+        T2.time = saved
+
     # the same six batches, asked faster than the service allows and then at it
     old_clock = Clock()
     old_sess, old_err = translate_six_batches("groq", old_clock, limit=12, rpm_override=30)
