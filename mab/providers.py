@@ -176,8 +176,15 @@ def resolve(name: str, primary: bool = True) -> Provider | None:
         prov = PROVIDERS[name]
         changes = {}
         rpm = int(_env("TRANSLATE_RPM", "0") or 0)
-        if rpm and rpm != prov.rpm:
-            changes["rpm"] = rpm
+        if rpm:
+            # the environment may tighten a pool's own limit, never loosen it.
+            # The workflow sets TRANSLATE_RPM=30 for every pool, and groq allows
+            # 12 a minute, so 30 in the environment spent chapter 51 on 114
+            # rate-limit answers: every one a call that could not be answered,
+            # plus a cool-down and a repeat.
+            rpm = min(rpm, prov.rpm) if prov.rpm and prov.rpm > 0 else rpm
+            if rpm != prov.rpm:
+                changes["rpm"] = rpm
         batch = int(_env("TRANSLATE_BATCH", "0") or 0)
         if batch and batch != prov.batch:
             changes["batch"] = batch
