@@ -894,7 +894,11 @@ class Translator:
         back 429 three seconds into a run that had just been answered three times.
         """
         if rpm is None:
-            rpm = int(os.environ.get("TRANSLATE_RPM", str(getattr(self.pool_spec, "rpm", 12))) or 12)
+            # the pool's own limit first: it is what the service will enforce,
+            # and the environment is only a cap on top of it. Reading the
+            # environment first let a global 30 override groq's 12.
+            own = int(getattr(self.pool_spec, "rpm", 0) or 0)
+            rpm = own or int(os.environ.get("TRANSLATE_RPM", "12") or 12)
         if rpm <= 0:
             return
         window = 60.0
