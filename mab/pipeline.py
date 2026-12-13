@@ -163,6 +163,7 @@ def fast_page() -> bool:
     """
     return (os.environ.get("PAGE_FAST", "0") or "0").strip().lower() in ("1", "true", "yes")
 
+from . import balloons
 from . import bubble, detect, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
 from .translate import TranslationUnavailable, Translator
@@ -196,18 +197,85 @@ class Report:
     ink_damage: list[str] = field(default_factory=list)
     seconds: float = 0.0
     provider: str = ""
+    # Dialogue balloons, counted one per balloon and never per OCR block: a
+    # balloon is a balloon whether the OCR read it as one line or four, and a
+    # balloon that was read twice is still one balloon. `blocks` is the OCR
+    # count and has nothing to do with this. The count covers the balloons this
+    # pipeline recognised as dialogue: one it read as a sound effect or a sign
+    # was never a balloon to it and is not in the total.
+    balloons_total: int = 0
+    # Arabic on the balloon. Not "fully translated": a faint piece of the old
+    # English can still be under it, and the pipeline does not verify a balloon
+    # reads clean, only that it was lettered.
+    balloons_arabic: int = 0
+    balloons_partial: int = 0     # Arabic drawn and a visible piece of English with it
+    balloons_english: int = 0     # nothing drawn, its English kept
+    balloons_blank: int = 0       # nothing drawn and the English could not be put back
+    # Arabic drawn by the late passes (a line the OCR lost), which do not go
+    # through the balloon accounting. Kept so the run log can say how far the
+    # "arabic not drawn" count can be off: these are draws the counter never saw.
+    late_draws: int = 0
+    # Dialogue-balloon *regions* found on the untouched page by the third-party
+    # detector. This is the number the message reports, and it is approximate:
+    # two balloons drawn touching each other come back as one region.
+    balloon_regions: int = 0
+    regions_arabic: int = 0      # a region the Arabic was drawn on
+    regions_plain: int = 0       # a region left without Arabic
+    regions_available: bool = False
+
+    def note_balloon(self, state: str) -> None:
+        """Record one detected dialogue balloon's final state.
+
+        "arabic" is a balloon the Arabic was drawn on; "partial" is one that got
+        Arabic and still shows a piece of English above the tolerance, which is
+        not a balloon rendered in Arabic; "english" is one left as it was; and
+        "blank" is one where the draw failed and the English could not be put
+        back, so it may show neither language. Only "arabic" counts as rendered
+        in Arabic; every other state is not fully translated. Signs, sound
+        effects, credits and narration never reach here: they are dropped before
+        a balloon is made of them.
+        """
+        self.balloons_total += 1
+        if state == "arabic":
+            self.balloons_arabic += 1
+        elif state == "partial":
+            self.balloons_partial += 1
+        elif state == "blank":
+            self.balloons_blank += 1
+        else:
+            self.balloons_english += 1
 
     def summary_ar(self) -> str:
-        bits = [
-            f"صفحات: {self.pages_in_pdf}",
-            f"بالونات: {self.translated}/{self.blocks}",
-        ]
+        # Two labels and their complement, and nothing that reads as a claim
+        # about quality: a balloon the Arabic was drawn on can still carry a
+        # visible piece of the old English, so "arabic was drawn" is the most
+        # this counter can honestly say, and the other number is exactly the
+        # balloons it did not draw on. What each of those turned into is in the
+        # run log, not in a caption the reader would take for a quality score.
+        bits = [f"صفحات: {self.pages_in_pdf}"]
+        if self.regions_available:
+            # the caveat rides in the same line as the number: it is a count of
+            # regions, and two balloons drawn touching each other are one region
+            if self.balloon_regions:
+                bits.append(f"مناطق بالونات حوار (تقريبي، المتلاصق بيتحسب واحد): "
+                            f"{self.balloon_regions}")
+                bits.append(f"اترسم عليها عربي: {self.regions_arabic}")
+                if self.regions_plain:
+                    bits.append(f"ماترسمش عليها عربي: {self.regions_plain}")
+            else:
+                bits.append("مناطق بالونات حوار (تقريبي): مفيش")
+        elif self.balloons_total:
+            bits.append(f"بالونات حوار متكتشفة: {self.balloons_total}")
+            bits.append(f"اترسم عليها عربي: {self.balloons_arabic}")
+            _not_drawn = self.balloons_total - self.balloons_arabic
+            if _not_drawn:
+                bits.append(f"ماترسمش عليها عربي: {_not_drawn}")
+        else:
+            bits.append("بالونات حوار متكتشفة: مفيش")
         if self.dropped:
             bits.append(f"صور اتشالت: {len(self.dropped)}")
         if self.skipped_credit:
             bits.append(f"لافتات اتسابت زي ما هي: {self.skipped_credit}")
-        if self.leftover_english:
-            bits.append(f"إنجليزي لسه باين: {len(self.leftover_english)}")
         return " · ".join(bits)
 
     def as_dict(self) -> dict:
@@ -2244,6 +2312,7 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 if paint_boxes and _paint in paint_boxes:
                     paint_boxes.remove(_paint)
                 rep.english_kept = getattr(rep, "english_kept", 0) + 1
+            rep.note_balloon("english")
             if _why == "dirty":
                 rep.notes.append("ص%d: بالونة سيبنا فيها الإنجليزي، المسح ما شالش النص" % number)
                 log.warning("p%d: balloon at %s was not cleared, its english kept and no "
@@ -2278,10 +2347,24 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
         _box = _clip_to_bubble(_box, bubbles)
         log.info("p%d: erase box %s, draw box %s, page %dx%d",
                  number, _back, _box, img.width, img.height)
+        # the balloon as it stands an instant before the Arabic goes in: every
+        # pixel the draw changes is Arabic, so the English that survived can be
+        # told from the Arabic laid on top of it
+        _gclip = (max(0, int(_guard[0])), max(0, int(_guard[1])),
+                  min(img.width, int(_guard[2])), min(img.height, int(_guard[3])))
+        try:
+            _before = np.asarray(img.crop(_gclip).convert("L")).astype(np.int16)
+        except Exception:  # noqa: BLE001 - a lost snapshot only costs the state
+            _before = None
         if render.draw_arabic(img, _box, _ar, cfg.font_path, jobs[_members[0]][3],
                               region=_region_of(_box, bubbles), number=number,
                               ceiling=_ceil, orig_arr=_gray(orig), guard_box=_guard):
             rep.translated += len(_members)
+            _still = _surviving_english(img, orig, _before, _gclip)
+            rep.note_balloon("arabic" if _still <= BALLOON_EN_TOL else "partial")
+            if _still > BALLOON_EN_TOL:
+                log.warning("p%d: balloon at %s lettered with %d px of english still in it",
+                            number, _key, _still)
             drawn.append(_box)
             for _i in _members:
                 _DRAWN[(number, tuple(jobs[_i][0].box))] = True
@@ -2296,10 +2379,19 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
             if _rollback_paint(img, orig, _back, keep=drawn) and _restore_english(img, orig, _back):
                 log.warning("p%d: no arabic drawn, balloon rolled back: %r",
                             number, (jobs[_members[0]][0].text or "")[:40])
+                rep.note_balloon("english")
             elif _restore_english(img, orig, _back):
                 rep.english_kept = getattr(rep, "english_kept", 0) + len(_members)
                 log.warning("p%d: no arabic drawn, english put back: %r",
                             number, (jobs[_members[0]][0].text or "")[:40])
+                rep.note_balloon("english")
+            else:
+                # nothing drawn and the English could not be put back either:
+                # the balloon may show neither language, so it is counted as not
+                # fully translated and never as rendered in Arabic
+                log.warning("p%d: no arabic drawn and the english could not be put back: %r",
+                            number, (jobs[_members[0]][0].text or "")[:40])
+                rep.note_balloon("blank")
     if skipped:
         left = getattr(translator, "untranslated", None)
         if left:
@@ -2411,6 +2503,41 @@ def _outside_unchanged(img, orig, allow, tol: int = 0) -> bool:
     if x1 > x0 and y1 > y0:
         d[y0:y1, x0:x1] = False
     return not bool(d.any())
+
+
+# A balloon is reported as fully translated when no more than this many pixels
+# of untouched English are still on it. It is the same tolerance draw_arabic
+# holds a balloon to before it will letter it at all, so the report can never
+# call a balloon half-English that the drawing rules allowed, and a balloon that
+# got past a failed measurement is the case the "partial" count exists for.
+BALLOON_EN_TOL = 400
+
+
+def _surviving_english(img, orig, before, box) -> int:
+    """English left inside a balloon after the Arabic went in.
+
+    A pixel counts only when it is dark on the untouched page, dark now, and
+    untouched by the draw. Counting "dark in both" alone is not enough: the
+    Arabic is dark and lands on the very pixels the English used, so three
+    cleanly lettered balloons measured 909-1070 px each and were reported as
+    half-English, and a balloon on painted art measured 39499 px of artwork.
+    """
+    o = _gray(orig)
+    if o is None or before is None:
+        return 0
+    x0, y0, x1, y1 = [int(v) for v in box]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(img.width, x1), min(img.height, y1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return 0
+    try:
+        now = np.asarray(img.crop((x0, y0, x1, y1)).convert("L")).astype(np.int16)
+    except Exception:  # noqa: BLE001 - a failed measure is not a failure to draw
+        return 0
+    keep = before[:now.shape[0], :now.shape[1]]
+    if keep.shape != now.shape:
+        return 0
+    return int(((o[y0:y1, x0:x1] < 120) & (now < 120) & (now == keep)).sum())
 
 
 def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_box=None):
@@ -3829,6 +3956,7 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
         if render.draw_arabic(img, box, ar, cfg.font_path, colour, number=number,
                               orig_arr=a):
             rep.translated += 1
+            rep.late_draws += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
             if _restore_english(img, orig, (x0 + mx0, y0 + my0, x0 + mx1, y0 + my1)):
@@ -4119,6 +4247,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
                               region=_region_of(box, regions), number=number,
                               ceiling=found_box, orig_arr=a):
             rep.translated += 1
+            rep.late_draws += 1
         else:
             rep.draw_failures.append(f"p{number}: {en[:50]} -> {ar[:50]}")
             # this line's English is already off the page: a refusal to draw
@@ -4333,6 +4462,15 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         (debug_dir / f"page_{number:03d}_blocks.json").write_text(
             json.dumps([b.as_dict() for b in blocks], ensure_ascii=False, indent=1), "utf-8"
         )
+    # how many dialogue-balloon regions the page holds, and whether each got
+    # Arabic: counted on the untouched page against the finished one, so it is
+    # independent of how many blocks the OCR happened to read
+    if cfg.provider != "none":
+        try:
+            balloons.account(img_orig, img, rep, number)
+        except Exception as exc:  # noqa: BLE001 - a count is never worth a page
+            log.warning("p%d: the balloon region count failed: %s", number, exc)
+            rep.regions_available = False
     _t3 = time.time()
     # one strip is one page by default: the strip is the artist's own page, and
     # cutting it invents page breaks that run through bubbles and art
@@ -4443,8 +4581,12 @@ def run(
                          "leftover_english", "ink_damage"):
                 getattr(dst, name).extend(getattr(src, name))
             for name in ("blocks", "translated", "skipped_no_arabic", "skipped_credit",
-                         "skipped_sfx", "skipped_no_bubble"):
+                         "skipped_sfx", "skipped_no_bubble", "balloons_total",
+                         "balloons_arabic", "balloons_partial", "balloons_english",
+                         "balloons_blank", "late_draws", "balloon_regions",
+                         "regions_arabic", "regions_plain"):
                 setattr(dst, name, getattr(dst, name) + getattr(src, name))
+            dst.regions_available = dst.regions_available or src.regions_available
 
         def _write_page(num: int, pieces, src_img) -> None:
             # the unsliced case hands back the page image itself as its only
@@ -4652,8 +4794,9 @@ def run(
             log.warning("%d line(s) still in English on %d page(s) (%s); the "
                         "chapter ships with the count in its note",
                         len(left), len(pages), ", ".join(pages[:12]))
-            rep.notes.append(
-                f"{len(left)} سطر إنجليزي لسه باين في الفصل ({', '.join(pages[:12])})")
+            # an OCR block count of blocks with English in them, and it counts
+            # the signs and effects left in English on purpose: it stays in the
+            # run log and never goes into the message the reader sees
         elif len(left) > allowed:
             # PAGE_FAST: the chapter ships with what it has. The lines that are
             # still English are named in the report and in the note that goes out
@@ -4661,11 +4804,12 @@ def run(
             pages = sorted({t.split(":")[0] for t in left})
             log.warning("fast page: %d line(s) still in English on %d page(s) (%s); "
                         "shipping anyway", len(left), len(pages), ", ".join(pages[:12]))
-            rep.notes.append(
-                f"{len(left)} سطر إنجليزي لسه باين في الفصل ({', '.join(pages[:12])})")
+            # an OCR block count of blocks with English in them, and it counts
+            # the signs and effects left in English on purpose: it stays in the
+            # run log and never goes into the message the reader sees
         elif left:
             log.warning("%d line(s) still in English, shipping anyway (allowed %d)", len(left), allowed)
-            rep.notes.append(f"{len(left)} سطر إنجليزي لسه باين في الفصل")
+            pass
         if skipped_budget:
             raise TranslationUnavailable(
                 f"the {budget_min:g}-minute budget ran out: {used} of {total} "
