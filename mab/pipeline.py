@@ -246,37 +246,13 @@ class Report:
             self.balloons_english += 1
 
     def summary_ar(self) -> str:
-        # Two labels and their complement, and nothing that reads as a claim
-        # about quality: a balloon the Arabic was drawn on can still carry a
-        # visible piece of the old English, so "arabic was drawn" is the most
-        # this counter can honestly say, and the other number is exactly the
-        # balloons it did not draw on. What each of those turned into is in the
-        # run log, not in a caption the reader would take for a quality score.
-        bits = [f"صفحات: {self.pages_in_pdf}"]
-        if self.regions_available:
-            # the caveat rides in the same line as the number: it is a count of
-            # regions, and two balloons drawn touching each other are one region
-            if self.balloon_regions:
-                bits.append(f"مناطق بالونات حوار (تقريبي، المتلاصق بيتحسب واحد): "
-                            f"{self.balloon_regions}")
-                bits.append(f"اترسم عليها عربي: {self.regions_arabic}")
-                if self.regions_plain:
-                    bits.append(f"ماترسمش عليها عربي: {self.regions_plain}")
-            else:
-                bits.append("مناطق بالونات حوار (تقريبي): مفيش")
-        elif self.balloons_total:
-            bits.append(f"بالونات حوار متكتشفة: {self.balloons_total}")
-            bits.append(f"اترسم عليها عربي: {self.balloons_arabic}")
-            _not_drawn = self.balloons_total - self.balloons_arabic
-            if _not_drawn:
-                bits.append(f"ماترسمش عليها عربي: {_not_drawn}")
-        else:
-            bits.append("بالونات حوار متكتشفة: مفيش")
-        if self.dropped:
-            bits.append(f"صور اتشالت: {len(self.dropped)}")
-        if self.skipped_credit:
-            bits.append(f"لافتات اتسابت زي ما هي: {self.skipped_credit}")
-        return " · ".join(bits)
+        # Three numbers and nothing else: how many balloons the chapter has, how
+        # many of them the Arabic was drawn on, and how many were left. A balloon
+        # with no Arabic is the third number whether its English is still on the
+        # page or the draw failed, so the two always add up to the first.
+        total = self.balloons_total
+        drawn = self.balloons_arabic
+        return f"بالونات: {total} \u00b7 اترجم: {drawn} \u00b7 ماترجمش: {total - drawn}"
 
     def as_dict(self) -> dict:
         d = self.__dict__.copy()

@@ -67,13 +67,15 @@ def main() -> int:
 
     text = rep.summary_ar()
     print(f"      caption: {text}")
-    check("the caption counts detected balloons", "بالونات حوار متكتشفة: 5" in text, text)
-    check("the caption says Arabic was drawn, which is all the counter knows",
-          "اترسم عليها عربي: 3" in text, text)
-    check("the other number is exactly the balloons no Arabic was drawn on",
-          "ماترسمش عليها عربي: 2" in text
+    check("the caption counts the balloons", "بالونات: 5" in text, text)
+    check("the caption counts the balloons the Arabic was drawn on",
+          "اترجم: 3" in text, text)
+    check("the third number is exactly the balloons no Arabic was drawn on",
+          "ماترجمش: 2" in text
           and rep.balloons_arabic + (rep.balloons_total - rep.balloons_arabic)
           == rep.balloons_total, text)
+    check("the caption is one line of three numbers and nothing else",
+          text.count("·") == 2 and text.startswith("بالونات: ") and "\n" not in text, text)
     check("no label claims the balloons are fully translated or clean",
           "كاملة" not in text and "مش مترجمة" not in text and "لسه فيها إنجليزي" not in text,
           text)
@@ -89,7 +91,7 @@ def main() -> int:
     check("a blank balloon is never counted as Arabic drawn", blank.balloons_arabic == 0,
           f"{blank.balloons_arabic}")
     check("a blank balloon lands in the no-Arabic-drawn complement",
-          "ماترسمش عليها عربي: 1" in blank.summary_ar(), blank.summary_ar())
+          "ماترجمش: 1" in blank.summary_ar(), blank.summary_ar())
     check("the late-line draws are carried so the complement can be qualified",
           Report().late_draws == 0, "late_draws defaults to 0")
 
@@ -167,27 +169,25 @@ def main() -> int:
           BALLOON_EN_TOL == render.LETTER_KEEP_PX,
           f"report {BALLOON_EN_TOL}, drawing {render.LETTER_KEEP_PX}")
 
-    # The message reports REGIONS, and says so in the same line as the number.
+    # The message is three numbers and nothing else. The approximate region
+    # count and its caveat stay in the run log and the step summary, never in the
+    # line the reader sees.
     reg = Report(pages_in_pdf=3)
     reg.regions_available = True
     reg.balloon_regions, reg.regions_arabic, reg.regions_plain = 12, 7, 5
     rtext = reg.summary_ar()
     print(f"      region caption: {rtext}")
-    check("the message counts regions", "مناطق بالونات حوار" in rtext, rtext)
-    check("the merge caveat rides with the number",
-          "تقريبي" in rtext and "المتلاصق" in rtext, rtext)
-    check("the states are on the region denominator",
-          "اترسم عليها عربي: 7" in rtext and "ماترسمش عليها عربي: 5" in rtext, rtext)
+    check("the caption carries no region wording", "مناطق" not in rtext, rtext)
+    check("the caption carries no page count", "صفحات" not in rtext, rtext)
     check("the message never claims complete translation",
           "كاملة" not in rtext and "اتترجمت" not in rtext, rtext)
 
-    # Without the detector the message must not invent a number: it falls back
-    # to the pipeline's own detected-balloon counter, labelled as that.
+    # Without the detector the caption still speaks in balloons.
     nod = Report(pages_in_pdf=3)
     nod.note_balloon("arabic")
-    check("no detector means no region number",
-          "مناطق بالونات حوار" not in nod.summary_ar()
-          and "بالونات حوار متكتشفة: 1" in nod.summary_ar(), nod.summary_ar())
+    check("no detector still gives the three numbers",
+          "مناطق" not in nod.summary_ar() and "بالونات: 1" in nod.summary_ar(),
+          nod.summary_ar())
 
     # The per-region state is measured on the page: Arabic ink where the page
     # was paper is lettered, and a region left alone is not.
@@ -218,8 +218,8 @@ def main() -> int:
     # A chapter where nothing was lettered at all: no OCR blocks either.
     empty = Report(pages_in_pdf=0)
     print(f"      empty caption: {empty.summary_ar()}")
-    check("an empty run says there were no balloons", "مفيش" in empty.summary_ar(),
-          empty.summary_ar())
+    check("an empty run says zero, not nothing",
+          empty.summary_ar() == "بالونات: 0 · اترجم: 0 · ماترجمش: 0", empty.summary_ar())
 
     if fails:
         print(f"\n{len(fails)} check(s) failed: {', '.join(fails)}")
