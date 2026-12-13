@@ -428,8 +428,7 @@ class Bot:
                 return
             caption = (
                 f"✅ خلصت: {html.escape(rep.title or 'الشابتر')}\n"
-                f"{html.escape(rep.summary_ar())}\n"
-                f"{int(rep.seconds)} ثانية"
+                f"{html.escape(rep.summary_ar())}"
             )
             self.send_document(chat_id, final, caption)
             self.edit(chat_id, message_id, caption)
