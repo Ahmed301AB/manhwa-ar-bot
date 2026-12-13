@@ -637,6 +637,14 @@ class Translator:
         """A pool this run has finished with: its day is gone, or it was dropped."""
         return name in self._spent or name in self._dropped
 
+    def _chain_dry(self) -> bool:
+        """True when every pool in this chapter's chain is finished with.
+
+        A spent day is final for the run: no wait brings it back. A chain that is
+        empty (a built-in engine) is never dry.
+        """
+        return bool(self._chain) and all(self._out(name) for name in self._chain)
+
     def _another_pool(self) -> bool:
         """True while a pool other than this one can still be asked.
 
@@ -1560,6 +1568,11 @@ class Translator:
         bubble's "إذن، مع مجلس الإدارة..."). The cache is bypassed too, since
         the cached answer for that line is the wrong one.
         """
+        if self._chain_dry():
+            # every pool has spent its day: one line at a time cannot answer
+            # either, and the caller asks once per line, which is how a spent day
+            # became hundreds of failure lines
+            return ""
         if not (text or "").strip():
             return ""
         if self._is_down():
@@ -1858,6 +1871,20 @@ class Translator:
         # halved and asked again below, so the bigger batch cannot lose a line.
         step = max(1, min(40, max(20, int(getattr(self.pool_spec, "batch", 20) or 20) * 2)))
         for start in range(0, len(todo), step):
+            if self._chain_dry():
+                # every pool has spent its day, so no batch can be answered.
+                # Walking the rest of the chapter one failed batch at a time
+                # floods the log and the clock (chapter 55: 618 such failures,
+                # chapter 56: 842) without ever translating a line. Say it once,
+                # mark the lines, and let the pages be written.
+                _left = todo[start:]
+                log.warning("every pool is out for this chapter: %d line(s) stay in "
+                            "English without being asked", len(_left))
+                for i, t in _left:
+                    result[i] = t
+                    if t not in self.untranslated:
+                        self.untranslated.append(t)
+                break
             first = todo[start : start + step]
             lines = [t for _, t in first]
             # keep each request small
@@ -1888,6 +1915,16 @@ class Translator:
                     translated = self._ask_shared(payload)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("translation failed for %d line(s): %s", len(chunk), exc)
+                    if self._chain_dry():
+                        # the last pool spent its day on this batch: halving it and
+                        # asking each line alone cannot succeed, and that churn is
+                        # what turned one spent day into hundreds of failures
+                        for i, t in chunk:
+                            result[i] = t
+                            if t not in self.untranslated:
+                                self.untranslated.append(t)
+                        queue.clear()
+                        continue
                 if translated is None:
                     _empties += 1
                     if _empties > 2 and not self._is_down():
