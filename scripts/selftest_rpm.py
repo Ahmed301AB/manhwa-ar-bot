@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import json as _json  # `json` is also the request-body keyword below
+import logging
 import os
 import sys
 import threading
@@ -102,6 +103,18 @@ def json_body_items(body) -> int:
         return 1
 
 
+class SpentSession:
+    """A service that has used up its free allocation for the day."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.calls += 1
+        return Resp(429, _json.dumps({"errors": [{"message":
+            "AiError: you have used up your daily free allocation of 10,000 neurons"}]}))
+
+
 class _Metered(Translator):
     """Every thread asks the one fake session, so the calls are counted."""
 
@@ -176,6 +189,49 @@ def main() -> int:
     loose = providers.resolve("testpool", primary=False)
     check("a pool that declares no limit takes the environment's number",
           loose is None or loose.rpm == 30, f"rpm={getattr(loose, 'rpm', None)}")
+
+    # --- a dry chain stops asking -------------------------------------------
+    # chapter 55 logged 618 "no pool left" failures and chapter 56 842, one per
+    # batch, after every pool had spent its day: no call, no translation, just
+    # a flood of failure lines for the rest of the chapter.
+    dry_clock = Clock()
+    import mab.translate as T3
+    saved = T3.time
+    T3.time = types.SimpleNamespace(time=dry_clock.time, sleep=dry_clock.sleep)
+    try:
+        cfg = replace(Config.load(), provider="groq", chain=["groq"],
+                      workdir="/tmp/selftest-rpm")
+        dry = _Metered(cfg)
+        sess = SpentSession()
+        dry.session_for_test = sess
+        records: list[str] = []
+
+        class Sink(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        logger = logging.getLogger("mab.translate")
+        handler = Sink(level=logging.WARNING)
+        logger.addHandler(handler)
+        logger.setLevel(logging.WARNING)
+        try:
+            out = dry.translate([f"line {i}" for i in range(40)])
+        finally:
+            logger.removeHandler(handler)
+        said = [r for r in records if "every pool is out" in r]
+        check("a spent day stops the chapter after one call", sess.calls == 1, str(sess.calls))
+        check("it says so once, not once per batch", len(said) == 1, f"{len(said)}: {said[:2]}")
+        check("the lines are marked untranslated", len(dry.untranslated) == 40,
+              str(len(dry.untranslated)))
+        # nothing is invented: an untranslated line comes back as its own
+        # English, which is what the page keeps
+        check("nothing was invented for them", out == [f"line {i}" for i in range(40)],
+              str(out[:3]))
+        churn = [r for r in records if "no pool left" in r or "solo translation failed" in r]
+        check("and the batch is not halved and asked line by line after that",
+              len(churn) == 0, f"{len(churn)} churn line(s)")
+    finally:
+        T3.time = saved
 
     # --- a request with no lines is never sent ------------------------------
     # chapter 55 spent 206 of its 422 answered calls on empty requests that came
