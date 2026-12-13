@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 import logging
+import traceback
 import os
 import random
 import re
@@ -351,6 +352,13 @@ class _Coalescer:
             combined = []
             for job in jobs:
                 combined.extend(job.payload)
+            if not combined:
+                # a page that asked for nothing gets nothing, without a call:
+                # the request would come back {"lines": []} and cost a stumble
+                for job in jobs:
+                    job.out = []
+                    job.event.set()
+                continue
             try:
                 got = self.send(combined)
                 if not got or len(got) != len(combined):
@@ -1407,6 +1415,18 @@ class Translator:
         answered keeps the next batch, so the chain does not pay a cold start per
         batch and does not spray four accounts at once.
         """
+        if not texts:
+            # A request with no lines cannot be answered, and the service still
+            # counts it: chapter 55 spent 206 of its 422 answered calls on empty
+            # requests that came back {"lines": []}, and every one of them was
+            # followed by a stumble, a cool-down and a retry. Nothing is sent for
+            # nothing, and the first stack names whoever asked.
+            if not getattr(self, "_empty_ask_seen", False):
+                self._empty_ask_seen = True
+                log.warning("asked to translate no lines at all; nothing sent. %s",
+                            " | ".join(l.strip() for l in
+                                       traceback.format_stack()[-6:-1]))
+            return []
         while True:
             here = self.pool
             if self._out(here) or self._benched_until.get(here, 0.0) > time.time():
