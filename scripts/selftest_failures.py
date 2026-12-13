@@ -326,6 +326,40 @@ def main() -> int:
     check("the assembling step was shown before the failed send",
           any("بجمّع الـPDF" in e for e in rec3.edits), f"{len(rec3.edits)} edits")
 
+    # --- a transliteration must never ship as Arabic -------------------------
+    from mab import translate as tr
+
+    spelled_out = ("شيم أونغيو داي، أند أس تشارلوتس تشيروومان، "
+                   "شيم أونغيونغ ذات بيتش توك ذا سيت!")
+    check("the line that shipped from chapter 52 is refused",
+          tr.reject_reason("SHAME ON YOU AND IT IS CHARLOTTES CHEEROMAN", spelled_out)
+          == "transliteration, not arabic prose",
+          tr.reject_reason("x", spelled_out))
+    check("the detector sees it as transliteration, not prose",
+          tr.looks_transliterated(spelled_out), spelled_out[:40])
+    good = ["أنت تقلق على أغرب الأشياء، اذهب فحسب!",
+            "الحركات التي تمنح الضربة قوتها أكبر. لكن...",
+            "إن كان مارو سيصل إلى النهاية",
+            "سأحوّلك إلى واحد منهم أيضًا، أيتها الكلبة.",
+            "غاداما، أيها الأحمق المجنون...",
+            "لم تبقَ أي قوات في الداخل بعد الآن!"]
+    check("real Arabic prose is not refused by the new rule",
+          all(not tr.looks_transliterated(g) for g in good),
+          ", ".join(g[:18] for g in good if tr.looks_transliterated(g)) or "none flagged")
+    check("a short shout or a name alone is left alone",
+          not tr.looks_transliterated("مارو!") and not tr.looks_transliterated("كيم يانغ!"),
+          "short lines are not judged")
+    check("the stricter retry exists and is opt-in",
+          "strict" in __import__("inspect").signature(tr.Translator.translate_alone).parameters,
+          "translate_alone(strict=...)")
+    check("the stricter instruction says what the fault was",
+          "Arabic letters" in tr.STRICT_NOTE and "empty string" in tr.STRICT_NOTE,
+          tr.STRICT_NOTE.splitlines()[0][:70])
+    check("the prompt tells the model a name does not derail the sentence",
+          "A name inside a sentence stays a name" in tr.PROMPT_MSA
+          and "A name inside a sentence stays a name" in tr.PROMPT_EGYPTIAN,
+          "both prompts")
+
     print()
     if fails:
         print(f"{len(fails)} check(s) failed: {', '.join(fails)}")
