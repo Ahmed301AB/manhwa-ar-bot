@@ -28,6 +28,11 @@ def _fast_page() -> bool:
     return (os.environ.get("PAGE_FAST", "0") or "0").strip().lower() in ("1", "true", "yes")
 
 
+STRICT_NOTE = """The last answer for a line came back as English written in Arabic letters. That is never acceptable.
+Translate the meaning of the line into Arabic. A name inside it keeps its Arabic spelling, and every other word becomes Arabic prose.
+If the line cannot be translated as Arabic prose, return an empty string."""
+
+
 class TranslationUnavailable(RuntimeError):
     """No engine could translate: the chapter must fail instead of shipping."""
 
@@ -95,6 +100,7 @@ Rules:
 - Keep character names in Arabic letters, unchanged.
 - Keep exclamation and question marks. Shouts and sound effects become short Arabic exclamations.
 - Never translate or transliterate URLs, domain names, file names, or Latin brand names: copy them exactly, in Latin letters.
+- A name inside a sentence stays a name and the rest of the sentence is still translated into Arabic prose. Never write an English sentence in Arabic letters: "شيم أونغيو داي، أند أس تشارلوتس" is English spelled out, not Arabic, and it is never an acceptable answer.
 - Never add explanations, notes, romanisation or quotation marks around the result.
 - The line comes from OCR of stylised lettering and may contain misread letters ("i$ death" for "is death", "vewara" for "reward", "DIONT" for "DIDN'T"). Work out the English sentence it was meant to be and translate its meaning. Never transliterate garbled letters and never answer with nonsense words.
 - If the letters are too garbled to work out the sentence with confidence, return an empty string for that line. A bubble left in English is better than nonsense Arabic.
@@ -113,6 +119,7 @@ Rules:
 - Keep character names in Arabic letters, unchanged.
 - Keep exclamation and question marks. Shouts and sound effects become short Arabic exclamations.
 - Never translate or transliterate URLs, domain names, file names, or Latin brand names: copy them exactly, in Latin letters.
+- A name inside a sentence stays a name and the rest of the sentence is still translated into Arabic prose. Never write an English sentence in Arabic letters: "شيم أونغيو داي، أند أس تشارلوتس" is English spelled out, not Arabic, and it is never an acceptable answer.
 - Never add explanations, notes, romanisation or quotation marks around the result.
 - The line comes from OCR of stylised lettering and may contain misread letters ("i$ death" for "is death", "vewara" for "reward", "DIONT" for "DIDN'T"). Work out the English sentence it was meant to be and translate its meaning. Never transliterate garbled letters and never answer with nonsense words.
 - If the letters are too garbled to work out the sentence with confidence, return an empty string for that line. A bubble left in English is better than nonsense Arabic.
@@ -376,6 +383,38 @@ _LONE_OK = {"يا", "و", "لا", "ما", "هل", "من", "في", "أن", "إن"
             "كيف", "لماذا", "متى", "هنا", "هناك", "نعم", "لا.", "أنت", "أنتم"}
 
 
+_AR_FUNCTION_WORDS = {
+    "من", "في", "على", "الى", "إلى", "عن", "مع", "أن", "ان", "إن", "لا", "ما", "لم", "لن",
+    "قد", "هو", "هي", "هم", "هذا", "هذه", "ذلك", "تلك", "الذي", "التي", "كان", "كانت",
+    "يكون", "أو", "او", "ثم", "لكن", "كل", "بعد", "قبل", "حتى", "بين", "دون", "عند",
+    "عندما", "كيف", "لماذا", "ماذا", "أين", "اين", "هل", "يا", "سوف", "الآن", "الان",
+    "هنا", "هناك", "أيضا", "أيضاً", "كما", "بل", "غير", "ضد", "نحو", "خلال", "بسبب",
+    "أنا", "انا", "أنت", "انت", "نحن", "أنه", "انه", "إنه", "أيها", "أيتها", "لقد",
+    "وأن", "ولا", "وما", "فهو", "وهو", "ولم", "ولن", "فيه", "فيها", "عليه", "عليها",
+}
+
+
+def looks_transliterated(dst: str, min_words: int = 5) -> bool:
+    """Arabic letters with no Arabic grammar: an English line spelled out.
+
+    A real Arabic line of five words or more carries at least one of the small
+    words that hold Arabic together (من، في، على، لا، ما، هذا، الذي...). A
+    transliteration carries none of them: it is English syllables in Arabic
+    letters, "شيم أونغيو داي، أند أس تشارلوتس تشيروومان". Short lines are left
+    alone, because a two-word shout ("مارو!") has no grammar to test, and a name
+    on its own is a name.
+
+    The direction of the mistake matters: a line wrongly refused keeps its
+    English, which the reader can still read; a transliteration shipped as Arabic
+    is worse than that.
+    """
+    words = [w.strip("،,.!?؟…\"'؛:()[]") for w in (dst or "").split()]
+    words = [w for w in words if w]
+    if len(words) < min_words:
+        return False
+    return not any(w in _AR_FUNCTION_WORDS for w in words)
+
+
 def reject_reason(src: str, dst: str) -> str:
     """Why a translation is not usable, or "" when it is.
 
@@ -393,6 +432,8 @@ def reject_reason(src: str, dst: str) -> str:
     ar = len(_ARABIC_CH.findall(dst))
     if ar == 0:
         return "no arabic at all"
+    if looks_transliterated(dst):
+        return "transliteration, not arabic prose"
     sw = len(src.split())
     dw = len(dst.split())
     # a line that is mostly Latin is the model handing the English back
@@ -1462,7 +1503,7 @@ class Translator:
             return ""
         return out
 
-    def translate_alone(self, text: str) -> str:
+    def translate_alone(self, text: str, strict: bool = False) -> str:
         """Translate one line with nothing else in the request.
 
         This is the second way a line reaches a model, so the same gate runs
@@ -1482,11 +1523,18 @@ class Translator:
             # two-minute wait, the page batch will try again after it
             return ""
         payload = self._context_payload([(0, text)], [text])
+        _saved = self.prompt_ctx
+        if strict:
+            # the fault is this pool's habit, so the retry says the rule again in
+            # its own words instead of repeating the same request
+            self.prompt_ctx = _saved + "\n\n" + STRICT_NOTE
         try:
             out = self._translate_chunk(payload)
         except Exception as exc:  # noqa: BLE001
             log.warning("solo translation failed: %s", exc)
             return ""
+        finally:
+            self.prompt_ctx = _saved
         if not out:
             return ""
         first = out[0] if isinstance(out, list) else out
@@ -1870,7 +1918,8 @@ class Translator:
                                  why, src[:50], dst[:50])
                         try:
                             self._advance()
-                            again = (self.translate_alone(src) or "").strip()
+                            again = (self.translate_alone(
+                                src, strict=why.startswith("transliteration")) or "").strip()
                         except Exception as exc:  # noqa: BLE001 - keep the English
                             again = ""
                             log.warning("the retry for %r failed: %s", src[:40], exc)
@@ -1911,7 +1960,8 @@ class Translator:
                         why, (t or "")[:50], out[:50])
             again = ""
             try:
-                again = (self.translate_alone(t) or "").strip()
+                again = (self.translate_alone(
+                    t, strict=why.startswith("transliteration")) or "").strip()
             except Exception as exc:  # noqa: BLE001
                 log.warning("the final gate's retry failed: %s", exc)
             if again and not reject_reason(t, again):
