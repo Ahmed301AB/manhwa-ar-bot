@@ -1275,7 +1275,12 @@ class Translator:
             "model": prov.model,
             "temperature": float(getattr(prov, "temperature", 0.35) or 0.35),
             "messages": [
-                {"role": "system", "content": self.prompt_ctx},
+                # an object-mode pool has to be asked for an object in words as
+                # well: the base prompt asks for a JSON array, and groq answers
+                # that array into json_object mode with HTTP 400
+                # json_validate_failed. Chapter 51 spent 35 calls on it.
+                {"role": "system", "content": self.prompt_ctx
+                 + (self.JSON_HINT if getattr(prov, "json_mode", False) else "")},
                 {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
             ],
         }
@@ -1372,6 +1377,18 @@ class Translator:
                     time.sleep(wait)
                     continue
                 last = f"HTTP {r.status_code} on {prov.name}"
+                self._bench(prov.name, last)
+                break
+            if 400 <= r.status_code < 500:
+                # a request this pool refuses outright is refused again on the
+                # next batch, and every refusal costs a batch its turn in the
+                # chain: groq answered chapter 51 with HTTP 400
+                # json_validate_failed on 35 calls and chapter 52 on 13 more.
+                # Bench the pool and let the same lines go to the next one.
+                detail = " ".join((r.text or "").split())[:200]
+                last = f"{prov.name} refused the request (HTTP {r.status_code}): {detail}"
+                log.warning("%s refused the request (HTTP %s): %s; benching it for "
+                            "this chapter", prov.name, r.status_code, detail[:160])
                 self._bench(prov.name, last)
                 break
             raise RuntimeError(f"{prov.name} error HTTP {r.status_code}: {(r.text or '')[:200]}")
