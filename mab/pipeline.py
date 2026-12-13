@@ -4431,7 +4431,10 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
         # a dry run letters nothing on purpose, so its pages are expected to be
         # English: only a run that was supposed to letter them is judged
         for t in _latin_leftovers(img, cfg, number):
-            rep.leftover_english.append(f"p{number}: {t}")
+            # the sweep reads the finished page, so it cannot say why the line
+            # is still English; it says where the line was seen instead, and the
+            # gate's own notes above carry the reasons
+            rep.leftover_english.append(f"p{number}: {t} (seen on the finished page)")
     if debug_dir:
         debug_dir.mkdir(parents=True, exist_ok=True)
         img.save(debug_dir / f"page_{number:03d}_ar.png")
@@ -4453,6 +4456,27 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     pieces = pdf.slice_strip(img, cfg.page_target_ratio) if getattr(cfg, "slice_pages", False) else [img]
     stats["slice"] = stats.get("slice", 0.0) + (time.time() - _t3)
     return pieces
+
+
+def _log_coverage(rep: Report, left: list[str]) -> None:
+    """Name every line that stayed English, with the reason, and the counters.
+
+    A count cannot say why a line stayed English, and reading the reasons back
+    out of a finished run is archaeology: the inventory of chapters 51-53 had to
+    be counted by hand out of the logs. One line per leftover carries the reason
+    it was recorded, then a single line carries the skip counters, so a
+    chapter's coverage can be audited from its own log and nothing else.
+    """
+    for n, text in enumerate(left, start=1):
+        log.warning("left in English %d/%d: %s", n, len(left), text)
+    log.warning(
+        "coverage: blocks %d translated %d leftover %d no_arabic %d sfx %d "
+        "no_bubble %d credit %d balloons %d arabic %d partial %d english %d blank %d",
+        rep.blocks, rep.translated, len(left), rep.skipped_no_arabic,
+        rep.skipped_sfx, rep.skipped_no_bubble, rep.skipped_credit,
+        rep.balloons_total, rep.balloons_arabic, rep.balloons_partial,
+        rep.balloons_english, rep.balloons_blank,
+    )
 
 
 def run(
@@ -4790,6 +4814,7 @@ def run(
         elif left:
             log.warning("%d line(s) still in English, shipping anyway (allowed %d)", len(left), allowed)
             pass
+        _log_coverage(rep, left)
         if skipped_budget:
             raise TranslationUnavailable(
                 f"the {budget_min:g}-minute budget ran out: {used} of {total} "
