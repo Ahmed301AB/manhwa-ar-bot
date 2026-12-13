@@ -284,8 +284,11 @@ def main() -> int:
     # 12. How many of them get refused depends on how the threads interleave, so
     # the refusal count is printed rather than asserted: the deterministic fact is
     # how many calls the pacing allows in a minute.
-    check("the old pacing allowed more than the service's limit in a minute",
-          busiest_minute(old_sess.stamps) > 12, str(busiest_minute(old_sess.stamps)))
+    # the old row is printed, not asserted: a refusal there triggers a cool-down,
+    # and the cool-down spreads the rest of the calls past the minute, so how many
+    # land inside one minute depends on how the threads interleave
+    print(f"      busiest minute: old {busiest_minute(old_sess.stamps)}, "
+          f"new {busiest_minute(new_sess.stamps)}")
     check("the new pacing never exceeds the service's own limit in a minute",
           busiest_minute(new_sess.stamps) <= 12, str(busiest_minute(new_sess.stamps)))
     check("asking at the service's own limit is not refused", new_sess.rate_limited == 0,
