@@ -30,7 +30,7 @@ FLOOR_PX = 40
 # passes. A couple of letters is the most that may be underneath; past that the
 # line keeps its English, which is worse to read than Arabic and far better
 # than Arabic on top of English.
-LETTER_KEEP_PX = 400
+LETTER_KEEP_PX = 80
 HAS_RAQM = features.check("raqm")
 try:  # optional: only needed on Pillow builds without libraqm
     import arabic_reshaper
@@ -882,7 +882,50 @@ def draw_arabic(
         if spill > 0.005:
             log.warning("p%d: still %.0f%% outside at the smallest size that fits: %r",
                         number, spill * 100, text[:40])
-    font, lines, need_h = fitted
+font, lines, need_h = fitted
+    # A tall narrow column is the English line width talking, not the
+    # balloon: chapter 54 lettered long lines one or two words wide down
+    # the middle of a wide balloon and spilled out of its bottom. When
+    # the block is many lines and the balloon paper is much wider than
+    # the box, refit wider around the paper's centre and keep it only
+    # if it spills no more than the narrow fit did.
+    if len(lines) >= 4 and win is not None:
+        try:
+            _ox, _oy, _m = win
+            _ys, _xs = np.nonzero(_m)
+            if _xs.size:
+                _pw = int(_xs.max()) - int(_xs.min()) + 1
+                _pcx = _ox + (int(_xs.min()) + int(_xs.max())) / 2.0
+                _tw = int(min(_pw * 0.85, box_w * 1.9))
+                if _tw > box_w * 1.25:
+                    _cand = (int(_pcx - _tw / 2), y0, int(_pcx + _tw / 2), y1)
+                    _f2 = fit(draw, text, font_path, _tw, box_h,
+                              min_size=5, max_size=400)
+                    if _f2 is not None and len(_f2[1]) < len(lines):
+                        _s2 = _spill(draw, _f2, _cand, win)
+                        if _s2 <= spill + 0.005:
+                            box, fitted = _cand, _f2
+                            x0, y0, x1, y1 = box
+                            box_w, box_h = x1 - x0, y1 - y0
+                            font, lines, need_h = fitted
+                            spill = _s2
+                            log.info("p%d: narrow column widened to %s, %d lines: %r",
+                                     number, box, len(lines), text[:30])
+        except Exception:  # noqa: BLE001 - the narrow fit still stands
+            pass
+    # One short word in a big balloon fitted at the largest size the box
+    # allows came out as a giant word filling a lobe (chapter 54). The
+    # English it replaces is the size the artist chose; Arabic may be a
+    # little larger, never multiples of it.
+    _en_cap = _ink_height(orig_arr, ceiling) if (orig_arr is not None and ceiling) else 0
+    if _en_cap >= 12 and font.size > 3.0 * _en_cap:
+        _f3 = fit(draw, text, font_path, box_w, box_h, min_size=5,
+                  max_size=max(8, int(3.0 * _en_cap)))
+        if _f3 is not None:
+            fitted = _f3
+            font, lines, need_h = fitted
+            log.info("p%d: arabic capped at %d px near the %d px english: %r",
+                     number, font.size, _en_cap, text[:30])
     # A translation that only fits at a few pixels replaces readable English
     # with an unreadable smear. The English it replaces is the measure, but only
     # as a floor against a smear: at 70% a small bubble with a long line was
