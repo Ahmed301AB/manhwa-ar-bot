@@ -53,6 +53,40 @@ One failure mode in both: the outline has gaps (JPEG ringing, thin strokes, the
 tail), so any gap closing sized for letters also closes the outline, and any
 barrier built from the outline leaks through it.
 
+## Contour segmentation, measured on its own
+
+`scripts/balloon_interior_probe.py` is the probe: it never fills anything, it
+only decides whether a balloon's interior can be bounded safely. Method: the
+balloon's own letter stroke width sets the gap closure (median stroke width from
+the distance transform, k = round(width/2)+1), the dark strokes are dilated by
+k, the free space is flooded from the balloon's centre, and the result is
+eroded back by k plus a small inset so the outline is never touched.
+
+Acceptance, all of which must hold: not touching the search window, not growing
+past the balloon box, no dark component over 3,000 px (outline or art) inside,
+at least 95% of the balloon's lettering inside, and at least 90% of the mask's
+own edge lying against dark ink.
+
+| set | pass |
+|---|---|
+| the 12 balloons the eraser refused | 2 (d19, d22) |
+| 25 balloons that already letter | 3 |
+
+Both of the two that pass were checked by eye and are clean. Everything else
+fails on the last test, at 10% to 82% of its edge against ink, which is the
+signature of a mask that follows the outline on some sides and runs out into the
+panel on others.
+
+Two earlier variants looked better and were wrong: a closing-based mask passed
+12 of 12 on "is the lettering inside" while being the whole search window on 9 of
+them, and a first flood variant passed 10 of 12 until the boundary test was
+added. The lesson is in the test, not the mask: "the lettering is inside" is not
+the property that matters, "the mask is walled in by the balloon's own outline"
+is.
+
+Yield at the strict bar is 2 of the 12 refused balloons, which would move the
+chapter from 15 unlettered to 13. Not worth wiring a fill behind.
+
 ## If this is picked up again
 
 1. Segment the balloon's interior as its own step, before any fill: contour
