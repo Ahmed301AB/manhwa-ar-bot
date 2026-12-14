@@ -882,7 +882,7 @@ def draw_arabic(
         if spill > 0.005:
             log.warning("p%d: still %.0f%% outside at the smallest size that fits: %r",
                         number, spill * 100, text[:40])
-font, lines, need_h = fitted
+    font, lines, need_h = fitted
     # A tall narrow column is the English line width talking, not the
     # balloon: chapter 54 lettered long lines one or two words wide down
     # the middle of a wide balloon and spilled out of its bottom. When
