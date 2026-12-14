@@ -937,7 +937,30 @@ def draw_arabic(
                     # dark pixels (grown a little for anti-aliased edges)
                     # to paper colour clears the English and the Arabic
                     # goes in on clean paper.
+                    # Letters only: a balloon border or a long art line that
+                    # crosses the guard box is one big connected shape
+                    # spanning the box, while letter strokes are small
+                    # separate shapes. Whitening every dark pixel would
+                    # eat the border too, so keep only components that
+                    # neither span the box nor cover much of it.
                     _mask = _left.copy()
+                    try:
+                        from scipy import ndimage as _ndi
+                        _lab, _count = _ndi.label(_left)
+                        if _count:
+                            _gh, _gw = _left.shape
+                            _keep = np.zeros(_count + 1, dtype=bool)
+                            for _i, _sl in enumerate(_ndi.find_objects(_lab), 1):
+                                if _sl is None:
+                                    continue
+                                _bh = _sl[0].stop - _sl[0].start
+                                _bw = _sl[1].stop - _sl[1].start
+                                _area = int((_lab[_sl] == _i).sum())
+                                _keep[_i] = (_bw < 0.9 * _gw and _bh < 0.9 * _gh
+                                             and _area < 0.2 * _gw * _gh)
+                            _mask = _keep[_lab]
+                    except Exception:  # noqa: BLE001 - whiten all rather than refuse
+                        _mask = _left.copy()
                     for _ in range(2):
                         _m = _mask.copy()
                         _m[1:, :] |= _mask[:-1, :]
