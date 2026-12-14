@@ -999,7 +999,17 @@ def draw_arabic(
                                 _bh = _sl[0].stop - _sl[0].start
                                 _bw = _sl[1].stop - _sl[1].start
                                 _area = int((_lab[_sl] == _i).sum())
-                                _keep[_i] = (_bw < 0.9 * _gw and _bh < 0.9 * _gh
+                                # a shape touching the guard box edge runs
+                                # on outside it: a balloon border, a beam,
+                                # a roof line. Letters sit inside the box.
+                                # Measured on chapter 56 pages 3-4, where
+                                # border and beams inside the box looked
+                                # letter-sized and were whitened away.
+                                _inside = (_sl[0].start > 0 and _sl[1].start > 0
+                                           and _sl[0].stop < _gh
+                                           and _sl[1].stop < _gw)
+                                _keep[_i] = (_inside
+                                             and _bw < 0.9 * _gw and _bh < 0.9 * _gh
                                              and _area < 0.2 * _gw * _gh)
                             _mask = _keep[_lab]
                     except Exception:  # noqa: BLE001 - whiten all rather than refuse
