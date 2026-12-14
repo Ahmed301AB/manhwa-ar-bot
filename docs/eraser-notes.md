@@ -87,6 +87,49 @@ is.
 Yield at the strict bar is 2 of the 12 refused balloons, which would move the
 chapter from 15 unlettered to 13. Not worth wiring a fill behind.
 
+## Line-box fill, measured (the last attempt)
+
+The last idea was to stop inferring a mask at all and work inside the OCR line
+boxes, which come from the text rather than from geometry: replace a line box
+with its own paper colour where the box is provably flat (paper at least half of
+it, paper spread at most 16 grey levels, mid-tones at most 8%, and no dark
+component spanning the box the way an outline or a piece of art does).
+
+Result on pages 6 and 14, same harness:
+
+| | balloons | arabic | partial | english | rollbacks | guard | ink lost |
+|---|---|---|---|---|---|---|---|
+| baseline | 14 | 8 | 0 | 6 | 5 | 7 | 1 |
+| line-box fill | 14 | 8 | 0 | 6 | 5 | 7 | 1 |
+
+8 of the 21 line boxes were flat enough to replace, and not one balloon was
+recovered. The reason is in the numbers that decided it: the balloons still
+refused are the ones whose remaining English sits in boxes that failed the
+flatness test, because the paper behind them is art, screentone or a gradient
+(p6's dark page: spread 16.4; p3: 16% mid-tones; p14: spread 22.0). The guard
+keeps refusing because the English really is still there, in the boxes no flat
+fill can touch.
+
+## What this pipeline can and cannot clear
+
+Can: a balloon whose paper is one flat tone with dark lettering on it, where the
+letters are separable marks. Those are the 129 of 144 that come out in Arabic
+today, and the letter walk handles them.
+
+Cannot, with anything tried here: a balloon whose interior is not flat paper.
+Four shapes, all measured on chapter 56:
+
+- lettering over artwork (p3: 16% mid-tones in the line box);
+- a balloon on a dark or screentoned page where the box around the text holds
+  the drawing too (p6: 56,753 px of drawing inside the guard box);
+- a balloon whose paper varies across the box (p14: paper spread 22 grey levels);
+- two lines in one balloon where one sits over art: the guard must see the whole
+  rectangle, and the line that cannot be cleared keeps the balloon English.
+
+Five attempts were made and all five failed the same gate: loosening the guard
+puts Arabic over surviving English (over_english 0 to 3), tightening it or
+filling flat boxes recovers nothing. The remaining 15 of 144 are this limit.
+
 ## If this is picked up again
 
 1. Segment the balloon's interior as its own step, before any fill: contour
