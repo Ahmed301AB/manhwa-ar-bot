@@ -181,6 +181,25 @@ PROVIDERS: dict[str, Provider] = {
 LOCAL_ENGINES = {"pollinations", "google_free", "none", "stub"}
 
 
+def _pool_rpm(name: str, default: int) -> int:
+    """A pool's pace: its own <NAME>_RPM, else its written-down limit, else 12.
+
+    One rule for every pool, whether it has a row in the table or exists only as
+    environment variables. A pool that is nothing but three variables has no
+    limit written down anywhere, so it used to take a hardcoded 12 and ignore its
+    own name: a pool that declared GROQ_RPM=8 was still paced at 12. The global
+    TRANSLATE_RPM stays what it says on the tin, a cap over all of them, never a
+    floor under one.
+    """
+    prefix = name.upper().replace("-", "_")
+    own = int(_env(prefix + "_RPM", "0") or 0)
+    rpm = own or default
+    cap = int(_env("TRANSLATE_RPM", "0") or 0)
+    if cap:
+        rpm = min(cap, rpm) if rpm and rpm > 0 else cap
+    return rpm
+
+
 def resolve(name: str, primary: bool = True) -> Provider | None:
     """The provider behind a name, or None for a built-in non-provider engine.
 
@@ -203,12 +222,7 @@ def resolve(name: str, primary: bool = True) -> Provider | None:
         # and the global TRANSLATE_RPM is a cap on top of whatever the pool ends
         # up with. Neither can raise a pool past the limit written down in the
         # table unless it names that pool, which is a deliberate choice.
-        prefix = name.upper().replace("-", "_")
-        own = int(_env(prefix + "_RPM", "0") or 0)
-        rpm = own or prov.rpm
-        cap = int(_env("TRANSLATE_RPM", "0") or 0)
-        if cap:
-            rpm = min(cap, rpm) if rpm and rpm > 0 else cap
+        rpm = _pool_rpm(name, prov.rpm)
         if rpm != prov.rpm:
             changes["rpm"] = rpm
         batch = int(_env("TRANSLATE_BATCH", "0") or 0)
@@ -235,7 +249,7 @@ def resolve(name: str, primary: bool = True) -> Provider | None:
             base_url=base,
             model=model,
             key_env=_env(prefix + "_KEY_ENV", prefix + "_API_KEY") or prefix + "_API_KEY",
-            rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+            rpm=_pool_rpm(name, 12),
         )
     base = _env("TRANSLATE_BASE_URL")
     model = _env("TRANSLATE_MODEL")
@@ -247,7 +261,7 @@ def resolve(name: str, primary: bool = True) -> Provider | None:
         base_url=base,
         model=model,
         key_env=_env("TRANSLATE_KEY_ENV", "TRANSLATE_API_KEY") or "TRANSLATE_API_KEY",
-        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+        rpm=_pool_rpm(name, 12),
     )
 
 

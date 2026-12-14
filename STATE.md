@@ -52,7 +52,7 @@ Google web translate path lettered only 58 of 340 bubbles in a full test run.
 |---|---|---|
 | `PAGE_WORKERS` | 6 in the workflow | pages in flight at once |
 | `PAGE_WINDOW` | 12 | pages queued before one is written out |
-| `TRANSLATE_RPM` | 12 | model calls a minute across all pages; 0 turns pacing off |
+| `TRANSLATE_RPM` | unset | an optional cap on every pool at once, never a floor; each pool's own limit is in `mab/providers.py` and one pool can be moved on its own with `GROQ_RPM`, `CLOUDFLARE_RPM`, `CLOUDFLARE2_RPM`, `GEMINI_RPM` or `GEMINI2_RPM` |
 | `TRANSLATE_COALESCE` | 2 | seconds to wait so pages can share one call; 0 turns it off |
 | `TRANSLATE_BATCH` | 40 | most lines in one shared call |
 | `TRANSLATE_429_BUDGET` | 180 | seconds a single call may spend waiting out refusals |
@@ -84,10 +84,12 @@ A service that is not in the table needs no code at all:
     TRANSLATE_BASE_URL=https://api.groq.com/openai/v1
     TRANSLATE_MODEL=llama-3.3-70b-versatile
     TRANSLATE_API_KEY=...
-    TRANSLATE_RPM=20
+    GROQ_RPM=20          # this pool's own pace; TRANSLATE_RPM would cap every pool
 
 `TRANSLATE_KEY_ENV` renames the variable the key is read from, if a service
-should keep its own name (for example `GROQ_API_KEY`). A name that is already in
+should keep its own name (for example `GROQ_API_KEY`). A pool that lives only in the environment takes its
+pace from its own `<NAME>_RPM` and 12 calls a minute otherwise, the same
+rule as a pool in the table. A name that is already in
 the table wins over the environment, so the Gemini path behaves exactly as it
 did before this seam existed.
 

@@ -11,7 +11,9 @@ What is checked here, with no network:
     first account's;
   * the chain picks up gemini2 right after gemini when its key exists, and is
     left exactly as configured when it does not;
-  * a chain that already names gemini2 is not given it twice.
+  * a chain that already names gemini2 is not given it twice;
+  * a pool that exists only as environment variables follows the same
+    pacing rule as a pool in the table, its own name first.
 
 Run: python3 scripts/selftest_pools.py
 """
@@ -114,6 +116,37 @@ def main() -> int:
     os.environ["TRANSLATE_CHAIN"] = "cloudflare,gemini2,gemini"
     check("a chain that already names it is not given it twice",
           Config.load().chain == ["cloudflare", "gemini2", "gemini"], str(Config.load().chain))
+
+    # a pool that exists only as environment variables follows the same rule as a
+    # row in the table: its own <NAME>_RPM, else 12, with the global as a cap
+    os.environ.update({
+        "ENVPOOL_BASE_URL": "https://example.invalid/v1",
+        "ENVPOOL_MODEL": "some-model",
+        "ENVPOOL_API_KEY": "envpool-key",
+    })
+    os.environ.pop("ENVPOOL_RPM", None)
+    os.environ["TRANSLATE_RPM"] = "0"
+    env_only = providers.resolve("envpool", primary=False)
+    check("a pool that lives only in the environment gets 12 a minute",
+          env_only is not None and env_only.rpm == 12,
+          str(env_only.rpm if env_only else None))
+    os.environ["ENVPOOL_RPM"] = "8"
+    env_only = providers.resolve("envpool", primary=False)
+    check("and its own name sets its pace, as for any pool",
+          env_only is not None and env_only.rpm == 8,
+          str(env_only.rpm if env_only else None))
+    os.environ["TRANSLATE_RPM"] = "5"
+    env_only = providers.resolve("envpool", primary=False)
+    check("with the global still a cap over it, never a floor",
+          env_only is not None and env_only.rpm == 5,
+          str(env_only.rpm if env_only else None))
+    capped = providers.resolve("cloudflare")
+    check("and the same cap holds a table pool down",
+          capped is not None and capped.rpm == 5,
+          str(capped.rpm if capped else None))
+    for name in ("ENVPOOL_BASE_URL", "ENVPOOL_MODEL", "ENVPOOL_API_KEY", "ENVPOOL_RPM"):
+        os.environ.pop(name, None)
+    os.environ["TRANSLATE_RPM"] = "0"
 
     print()
     if FAILS:
