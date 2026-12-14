@@ -137,7 +137,13 @@ PROVIDERS: dict[str, Provider] = {
     base_url=_env("GROQ_BASE_URL"),
     model=_env("GROQ_MODEL", "qwen/qwen3.8-27b"),
     key_env="GROQ_API_KEY",
-    rpm=12,
+    # groq publishes, for this model, 30 requests a minute but only 8,000 tokens
+    # a minute, and a request carries a prompt of about 770 tokens before it
+    # carries a line: ten requests a minute is what the token limit allows, and
+    # pacing by requests alone at 30 is what spent chapter 55 on 150 rate-limit
+    # answers. Token-aware pacing is the real fix; this number respects the
+    # tighter of the two limits meanwhile.
+    rpm=10,
     # groq answered ten-line batches with two to twenty-eight completion tokens
     # and a one-line request with a whole array: the request was too big for what
     # it finishes inside its cap. Six lines at a low temperature, and JSON mode
