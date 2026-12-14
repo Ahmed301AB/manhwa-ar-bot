@@ -42,7 +42,6 @@ jobs:
           TRANSLATE_BASE_URL: ${{ vars.TRANSLATE_BASE_URL }}
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
           TRANSLATE_API_KEY: ${{ secrets.TRANSLATE_API_KEY }}
-          TRANSLATE_RPM: "12"
           CLOUDFLARE2_BASE_URL: ${{ vars.CLOUDFLARE2_BASE_URL }}
           CLOUDFLARE2_MODEL: ${{ vars.CLOUDFLARE2_MODEL }}
           CLOUDFLARE2_API_KEY: ${{ secrets.CLOUDFLARE2_API_KEY }}
