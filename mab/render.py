@@ -264,16 +264,20 @@ def fit(
     max_size: int = 72,
     min_size: int = 13,
 ) -> tuple[ImageFont.FreeTypeFont, list[str], int] | None:
-    size = max(min_size, min(max_size, int(box_h / LINE_SPACING)))
-    while size >= min_size:
-        font = ImageFont.truetype(font_path, size)
-        for break_words in (False, True):
+    # Whole words first at every size, word-breaking only when no size
+    # fits whole: per-size breaking lettered chapter 56 with a word
+    # split across lines at a giant size instead of the same words
+    # whole a little smaller.
+    for break_words in (False, True):
+        size = max(min_size, min(max_size, int(box_h / LINE_SPACING)))
+        while size >= min_size:
+            font = ImageFont.truetype(font_path, size)
             lines = wrap(draw, text, font, box_w, break_words=break_words)
             need_h = int(len(lines) * size * LINE_SPACING)
             widest = max((_measure(draw, ln, font) for ln in lines), default=0)
             if need_h <= box_h and widest <= box_w:
                 return font, lines, need_h
-        size -= 1
+            size -= 1
     return None
 
 
