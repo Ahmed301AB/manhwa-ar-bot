@@ -903,9 +903,12 @@ def draw_arabic(
         log.info("p%d: arabic at %d px is %.0f%% of the %d px english, lettered anyway: %r",
                  number, font.size, 100.0 * font.size / max(1, en_h), en_h, text[:40])
     if floor and font.size < floor:
-        log.warning("p%d: arabic would be %d px, under the %d px floor, left as drawn: %r",
+        # Letter it small rather than not at all: chapter 56 lost balloons
+        # whose translation existed because this floor refused the draw and
+        # the balloon rolled back to English. Small Arabic in the bubble is
+        # what the reader asked for; English left behind is the failure.
+        log.warning("p%d: arabic at %d px is under the %d px floor, lettered anyway: %r",
                     number, font.size, floor, text[:40])
-        return False
     if orig_arr is not None:
         # Nothing is painted over English that is still there. Measured inside
         # the rectangle this draw is about to fill, against the untouched page:
@@ -927,10 +930,30 @@ def draw_arabic(
                          & (_c[_sy0:_sy1, _sx0:_sx1] < 120))
                 _n = int(_left.sum())
                 if _n > LETTER_KEEP_PX:
+                    # Whiten what the eraser missed instead of refusing the
+                    # draw: chapter 56 rolled back 12 translated balloons
+                    # here and shipped them in English. The guard box holds
+                    # lettering and paper only, so painting its surviving
+                    # dark pixels (grown a little for anti-aliased edges)
+                    # to paper colour clears the English and the Arabic
+                    # goes in on clean paper.
+                    _mask = _left.copy()
+                    for _ in range(2):
+                        _m = _mask.copy()
+                        _m[1:, :] |= _mask[:-1, :]
+                        _m[:-1, :] |= _mask[1:, :]
+                        _m[:, 1:] |= _mask[:, :-1]
+                        _m[:, :-1] |= _mask[:, 1:]
+                        _mask = _m
+                    _arr = np.asarray(img).copy()
+                    _region = _arr[_sy0:_sy1, _sx0:_sx1]
+                    _region[_mask] = 255
+                    _arr[_sy0:_sy1, _sx0:_sx1] = _region
+                    img.paste(Image.fromarray(_arr), (0, 0))
+                    draw = ImageDraw.Draw(img)
                     log.warning("p%d: %d px of english still inside the box %s, "
-                                "left as drawn: %r", number, _n,
+                                "whitened and lettered anyway: %r", number, _n,
                                 (_sx0, _sy0, _sx1, _sy1), text[:40])
-                    return False
         except Exception:  # noqa: BLE001 - a failed measurement must not eat the draw
             pass
     y = y0 + max(0, (box_h - need_h) // 2)
