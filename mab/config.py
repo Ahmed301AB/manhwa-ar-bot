@@ -19,6 +19,22 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _chain_from_env() -> list:
+    """The pools to ask, in order, with a second Google account added when it has a key.
+
+    A second Gemini account is only a second pool if its own key exists, so it is
+    appended right after the first Gemini pool rather than waiting for someone to
+    remember to edit TRANSLATE_CHAIN. A chain that already names it is left alone.
+    """
+    chain = [n.strip().lower() for n in (_env("TRANSLATE_CHAIN") or "").split(",") if n.strip()]
+    if _env("GEMINI2_API_KEY") and "gemini2" not in chain:
+        if "gemini" in chain:
+            chain.insert(chain.index("gemini") + 1, "gemini2")
+        else:
+            chain.append("gemini2")
+    return chain
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(_env(name) or default)
@@ -61,7 +77,7 @@ class Config:
         c = cls(
             telegram_token=_env("TELEGRAM_BOT_TOKEN"),
             provider=(_env("TRANSLATE_PROVIDER", "gemini") or "gemini").lower(),
-            chain=[n.strip().lower() for n in (_env("TRANSLATE_CHAIN") or "").split(",") if n.strip()],
+            chain=_chain_from_env(),
             gemini_api_key=_env("GEMINI_API_KEY"),
             gemini_model=_env("GEMINI_MODEL", "gemini-2.5-flash"),
             openai_base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1"),

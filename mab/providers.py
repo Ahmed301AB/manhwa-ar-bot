@@ -109,6 +109,19 @@ PROVIDERS: dict[str, Provider] = {
         batch=10,
         max_tokens=8192,
     ),
+    # A second Google account: the same service, its own free quota per day. It
+    # is a pool of its own for the same reason cloudflare2 is, and it must carry
+    # its own key: the Gemini path reads the key of the pool it is asking.
+    "gemini2": Provider(
+        name="gemini2",
+        kind="gemini",
+        model=_env("GEMINI2_MODEL", _env("GEMINI_MODEL", "gemini-flash-lite-latest")),
+        key_env="GEMINI2_API_KEY",
+        rpm=12,
+        batch=15,
+        json_mode=True,
+        timeout=30.0,
+    ),
     # A second Cloudflare account: same service, its own 10,000 neurons a day,
     # its own key. It is a pool of its own precisely because the daily allowance
     # is counted per account, so a spent first account leaves this one untouched.
