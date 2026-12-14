@@ -904,6 +904,19 @@ class Translator:
     # ------------------------------------------------------------------ pacing
     _PACE_LOCK = threading.Lock()
 
+    def _gemini_key(self) -> str:
+        """The key of the Gemini pool being asked, not the first account's.
+
+        Two Google accounts are two pools with two daily quotas, and the key has
+        to follow the pool: reading cfg.gemini_api_key here would send the second
+        account's turns to the first one's spent quota, which is the mistake the
+        chain was built to prevent.
+        """
+        spec = self.pool_spec
+        if spec is not None and getattr(spec, "kind", "") == "gemini" and spec.key:
+            return spec.key
+        return self.cfg.gemini_api_key
+
     def _pace(self, rpm: int | None = None) -> None:
         """Hold every page thread to one shared requests-per-minute budget.
 
@@ -1011,7 +1024,7 @@ class Translator:
                         url,
                         # the documented REST way to send a Gemini key; works for both
                         # standard keys and the newer auth keys that AI Studio issues
-                        headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                        headers={"x-goog-api-key": self._gemini_key()},
                         json=self._gemini_body(model, texts),
                         timeout=120,
                     )
@@ -1115,7 +1128,7 @@ class Translator:
         try:
             r = self._sess.get(
                 "https://generativelanguage.googleapis.com/v1beta/models",
-                headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                headers={"x-goog-api-key": self._gemini_key()},
                 params={"pageSize": 200},
                 timeout=30,
             )
@@ -1144,7 +1157,7 @@ class Translator:
         can also read the line, and a wrong read is worse than a slow one: a
         line left in English is the one thing the reader must never see.
         """
-        if self.provider != "gemini" or not self.cfg.gemini_api_key:
+        if not (self._gemini_key() and (self.provider or "").startswith("gemini")):
             return ""
         try:
             import base64
@@ -1175,7 +1188,7 @@ class Translator:
                     r = self._sess.post(
                         "https://generativelanguage.googleapis.com/v1beta/models/"
                         f"{model}:generateContent",
-                        headers={"x-goog-api-key": self.cfg.gemini_api_key},
+                        headers={"x-goog-api-key": self._gemini_key()},
                         json=body,
                         timeout=60,
                     )
