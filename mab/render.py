@@ -932,12 +932,62 @@ def draw_arabic(
                 if _n > LETTER_KEEP_PX:
                     # Whiten what the eraser missed instead of refusing the
                     # draw: chapter 56 rolled back 12 translated balloons
-                    # here and shipped them in English. The guard box holds
-                    # lettering and paper only, so painting its surviving
-                    # dark pixels (grown a little for anti-aliased edges)
-                    # to paper colour clears the English and the Arabic
-                    # goes in on clean paper.
-                    _mask = _left.copy()
+                    # here and shipped them in English, and small Arabic in
+                    # the bubble is what the reader asked for.
+                    #
+                    # Only lettering, though. The box is the union of the
+                    # balloon's word boxes grown a few pixels, and on a tight
+                    # bubble its own outline, a tail or a line of art runs
+                    # through it: painting every dark pixel white cut a gap in
+                    # the drawing. A letter sits inside the box and goes
+                    # nowhere; an outline, a tail or a line of art leaves the
+                    # box and carries on. So the dark pixels are labelled
+                    # across a window wider than the box, and only a shape
+                    # that stays wholly inside it is whitened. Whatever runs
+                    # out of the box is left exactly as it is.
+                    from scipy import ndimage
+                    _pad = 48
+                    _wx0, _wy0 = max(0, _sx0 - _pad), max(0, _sy0 - _pad)
+                    _wx1 = min(_c.shape[1], _sx1 + _pad)
+                    _wy1 = min(_c.shape[0], _sy1 + _pad)
+                    _win = ((_o[_wy0:_wy1, _wx0:_wx1] < 120)
+                            & (_c[_wy0:_wy1, _wx0:_wx1] < 120))
+                    _lab, _k = ndimage.label(_win, structure=np.ones((3, 3)))
+                    _bx0, _by0 = _sx0 - _wx0, _sy0 - _wy0
+                    _bx1, _by1 = _sx1 - _wx0, _sy1 - _wy0
+                    _ink = np.zeros_like(_win)
+                    _kept, _shapes = 0, []
+                    for _i, _sl in enumerate(ndimage.find_objects(_lab), start=1):
+                        if _sl is None:
+                            continue
+                        _sub = _lab[_sl] == _i
+                        _area = int(_sub.sum())
+                        _oy0, _oy1 = max(_sl[0].start, _by0), min(_sl[0].stop, _by1)
+                        _ox0, _ox1 = max(_sl[1].start, _bx0), min(_sl[1].stop, _bx1)
+                        if _ox1 <= _ox0 or _oy1 <= _oy0:
+                            continue  # none of it is inside the box
+                        _in = int(_sub[_oy0 - _sl[0].start:_oy1 - _sl[0].start,
+                                       _ox0 - _sl[1].start:_ox1 - _sl[1].start].sum())
+                        if _in == _area:
+                            _ink[_sl][_sub] = True  # wholly inside: lettering
+                            continue
+                        if _in > LETTER_KEEP_PX and _in > 0.7 * _area:
+                            # mostly inside the box and not lettering: english
+                            # fused to the drawing. Whitening it would cut the
+                            # drawing, so the balloon keeps its english.
+                            _kept += _in
+                            _shapes.append((_in, _sl[1].stop - _sl[1].start,
+                                            _sl[0].stop - _sl[0].start))
+                    if _kept > LETTER_KEEP_PX:
+                        _big = max(_shapes) if _shapes else (0, 0, 0)
+                        log.warning(
+                            "p%d: %d px of english inside the box %s is joined "
+                            "to the drawing (%d shapes, largest %dx%d px), left "
+                            "as drawn: %r", number, _kept,
+                            (_sx0, _sy0, _sx1, _sy1), len(_shapes),
+                            _big[1], _big[2], text[:40])
+                        return False
+                    _mask = _ink[_by0:_by1, _bx0:_bx1].copy()
                     for _ in range(2):
                         _m = _mask.copy()
                         _m[1:, :] |= _mask[:-1, :]
