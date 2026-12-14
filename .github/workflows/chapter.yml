@@ -97,6 +97,7 @@ jobs:
           TRANSLATE_MODEL: ${{ vars.TRANSLATE_MODEL }}
           # independent pools, asked in this order: a spent account hands the
           # batch to the next one instead of failing the chapter
+          GEMINI2_API_KEY: ${{ secrets.GEMINI2_API_KEY }}
           TRANSLATE_CHAIN: ${{ vars.TRANSLATE_CHAIN }}
           CLOUDFLARE2_BASE_URL: ${{ vars.CLOUDFLARE2_BASE_URL }}
           CLOUDFLARE2_MODEL: ${{ vars.CLOUDFLARE2_MODEL }}
