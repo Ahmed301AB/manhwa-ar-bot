@@ -146,6 +146,11 @@ jobs:
           # the model this key answers with most often today: flash-lite and
           # flash-latest spend their day allowance early, gemma keeps serving
           GEMINI_MODEL: gemma-4-31b-it
+          # the second Google account: its own daily quota and its own key. When
+          # the secret is absent the pool is not added to the chain, so this is
+          # inert until an account exists
+          GEMINI2_API_KEY: ${{ secrets.GEMINI2_API_KEY }}
+          GEMINI2_MODEL: ${{ vars.GEMINI2_MODEL }}
           # six pages in flight so one page's model wait overlaps another page's
           # tesseract run instead of queueing behind it
           # four model calls in flight: one sender thread made every call in the
