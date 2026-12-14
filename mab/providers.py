@@ -67,7 +67,12 @@ PROVIDERS: dict[str, Provider] = {
         kind="gemini",
         model=_env("GEMINI_MODEL", "gemini-flash-lite-latest"),
         key_env="GEMINI_API_KEY",
-        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+        # the pool's own limit, written down here rather than read from the
+        # environment: TRANSLATE_RPM used to be baked into every entry at import,
+        # so "the provider's own limit" was the same number everywhere and a
+        # global 30 quietly became groq's limit too, at two and a half times what
+        # groq allows. A global cap is applied in resolve() instead.
+        rpm=12,
         # ten to twenty lines per request once the reply is held to JSON; the
         # 503s are a busy model, not a big request, and the backoff handles them
         batch=15,
@@ -94,7 +99,7 @@ PROVIDERS: dict[str, Provider] = {
         # Cloudflare allows 300 text-generation requests a minute for this model,
         # so the 12 we used to send was our own brake, not theirs. 60 still sits
         # five times inside their ceiling and no longer costs a chapter anything.
-        rpm=int(_env("TRANSLATE_RPM", "60") or 60),
+        rpm=60,
         # gemma on Workers AI spends most of its output budget reasoning before it
         # writes. 40 lines came back as an incomplete array and 20 came back clean,
         # and on chapter 25 a batch of 20 still hit the 4096 cap on 16 of 46 calls
@@ -114,7 +119,7 @@ PROVIDERS: dict[str, Provider] = {
         model=_env("CLOUDFLARE2_MODEL",
                    _env("TRANSLATE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
         key_env="CLOUDFLARE2_API_KEY",
-        rpm=int(_env("TRANSLATE_RPM", "60") or 60),
+        rpm=60,
         # this account never answered on chapter 38: five turns, three read
         # timeouts in a row, and the pool was dropped having done nothing. Its
         # endpoint is slower than the first account's, so it gets a longer read
@@ -132,7 +137,7 @@ PROVIDERS: dict[str, Provider] = {
     base_url=_env("GROQ_BASE_URL"),
     model=_env("GROQ_MODEL", "qwen/qwen3.8-27b"),
     key_env="GROQ_API_KEY",
-    rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+    rpm=12,
     # groq answered ten-line batches with two to twenty-eight completion tokens
     # and a one-line request with a whole array: the request was too big for what
     # it finishes inside its cap. Six lines at a low temperature, and JSON mode
@@ -148,7 +153,7 @@ PROVIDERS: dict[str, Provider] = {
         base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         model=_env("OPENAI_MODEL", "gpt-4o-mini"),
         key_env="OPENAI_API_KEY",
-        rpm=int(_env("TRANSLATE_RPM", "12") or 12),
+        rpm=12,
     ),
 }
 
@@ -175,16 +180,18 @@ def resolve(name: str, primary: bool = True) -> Provider | None:
     if name in PROVIDERS:
         prov = PROVIDERS[name]
         changes = {}
-        rpm = int(_env("TRANSLATE_RPM", "0") or 0)
-        if rpm:
-            # the environment may tighten a pool's own limit, never loosen it.
-            # The workflow sets TRANSLATE_RPM=30 for every pool, and groq allows
-            # 12 a minute, so 30 in the environment spent chapter 51 on 114
-            # rate-limit answers: every one a call that could not be answered,
-            # plus a cool-down and a repeat.
-            rpm = min(rpm, prov.rpm) if prov.rpm and prov.rpm > 0 else rpm
-            if rpm != prov.rpm:
-                changes["rpm"] = rpm
+        # a pool can be given its own limit by name (GROQ_RPM, CLOUDFLARE_RPM),
+        # and the global TRANSLATE_RPM is a cap on top of whatever the pool ends
+        # up with. Neither can raise a pool past the limit written down in the
+        # table unless it names that pool, which is a deliberate choice.
+        prefix = name.upper().replace("-", "_")
+        own = int(_env(prefix + "_RPM", "0") or 0)
+        rpm = own or prov.rpm
+        cap = int(_env("TRANSLATE_RPM", "0") or 0)
+        if cap:
+            rpm = min(cap, rpm) if rpm and rpm > 0 else cap
+        if rpm != prov.rpm:
+            changes["rpm"] = rpm
         batch = int(_env("TRANSLATE_BATCH", "0") or 0)
         if batch and batch != prov.batch:
             changes["batch"] = batch

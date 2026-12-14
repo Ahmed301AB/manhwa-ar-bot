@@ -178,9 +178,30 @@ def main() -> int:
     os.environ["TRANSLATE_RPM"] = "30"
     os.environ["TRANSLATE_COALESCE"] = "0"      # one call per batch, counted
 
+    # the limits are written in the table, not read from the environment at
+    # import: a global 30 used to become every pool's own limit, which is how
+    # groq ended up paced at two and a half times what it allows
+    check("the table's own limits do not come from the environment",
+          providers.PROVIDERS["groq"].rpm == 12
+          and providers.PROVIDERS["cloudflare"].rpm == 60
+          and providers.PROVIDERS["gemini"].rpm == 12,
+          f"groq {providers.PROVIDERS['groq'].rpm}, "
+          f"cloudflare {providers.PROVIDERS['cloudflare'].rpm}, "
+          f"gemini {providers.PROVIDERS['gemini'].rpm}")
     groq = providers.resolve("groq")
     check("groq keeps its own 12 a minute when the environment says 30",
           groq.rpm == 12, f"rpm={groq.rpm}")
+    os.environ["GROQ_RPM"] = "8"
+    check("a pool named in the environment takes that number",
+          providers.resolve("groq").rpm == 8, f"rpm={providers.resolve('groq').rpm}")
+    os.environ.pop("GROQ_RPM")
+    saved_cap = os.environ.pop("TRANSLATE_RPM")
+    check("with no global cap a pool uses the limit it declares",
+          providers.resolve("cloudflare").rpm == 60
+          and providers.resolve("groq").rpm == 12,
+          f"cloudflare {providers.resolve('cloudflare').rpm}, "
+          f"groq {providers.resolve('groq').rpm}")
+    os.environ["TRANSLATE_RPM"] = saved_cap
     cf = providers.resolve("cloudflare")
     check("the environment still tightens a pool that allows more",
           cf.rpm == min(30, providers.PROVIDERS["cloudflare"].rpm),
