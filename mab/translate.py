@@ -930,7 +930,9 @@ class Translator:
             # and the environment is only a cap on top of it. Reading the
             # environment first let a global 30 override groq's 12.
             own = int(getattr(self.pool_spec, "rpm", 0) or 0)
-            rpm = own or int(os.environ.get("TRANSLATE_RPM", "12") or 12)
+            # every pool carries its own limit now, table row or environment
+            # only, so 12 is the last resort for an engine with no spec at all
+            rpm = own or 12
         if rpm <= 0:
             return
         window = 60.0

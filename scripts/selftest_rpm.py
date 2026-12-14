@@ -1,14 +1,15 @@
 """A global rate limit may tighten a pool's own, never loosen it.
 
-The workflow sets TRANSLATE_RPM=30 for every pool. groq allows 12 requests a
-minute, and the resolved provider carried 30, so the pacing let 30 through and
-the service answered the rest with 429: chapter 51 logged 114 of them, each one a
-call that could not be answered plus a cool-down and a repeat.
+The workflow used to set TRANSLATE_RPM=30 for every pool. groq allows 12
+requests a minute, and the resolved provider carried 30, so the pacing let 30
+through and the service answered the rest with 429: chapter 51 logged 114 of
+them, each one a call that could not be answered plus a cool-down and a repeat.
 
 What is checked here, with a fake clock so nothing waits in real time:
   * the resolved groq provider keeps its own 12 even when the environment says 30;
   * the environment can still tighten a pool that allows more (cloudflare at 30);
-  * a pool that declares no limit takes the environment's number;
+  * a pool that declares no limit gets the built-in 12, and the environment
+    caps it like any other pool;
   * asking a pool faster than its own limit produces 429s, and asking it at its
     own limit does not: the same six batches, counted both ways.
 
@@ -207,11 +208,19 @@ def main() -> int:
           cf.rpm == min(30, providers.PROVIDERS["cloudflare"].rpm),
           f"rpm={cf.rpm} (pool declares {providers.PROVIDERS['cloudflare'].rpm})")
 
-    # a pool with no declared limit takes the environment's number
+    # a pool that declares no limit gets the built-in 12, and the environment caps
+    # it like any other pool. The global used to be read as the value for a pool
+    # that declared nothing, which made it a floor there while it was a cap on
+    # every pool that did declare one.
     os.environ.update({"TESTPOOL_BASE_URL": "https://p.test/v1", "TESTPOOL_MODEL": "m"})
     loose = providers.resolve("testpool", primary=False)
-    check("a pool that declares no limit takes the environment's number",
-          loose is None or loose.rpm == 30, f"rpm={getattr(loose, 'rpm', None)}")
+    check("a pool that declares no limit gets the built-in 12",
+          loose is None or loose.rpm == 12, f"rpm={getattr(loose, 'rpm', None)}")
+    os.environ["TESTPOOL_RPM"] = "20"
+    loose = providers.resolve("testpool", primary=False)
+    check("and its own name sets its pace, above the built-in default",
+          loose is None or loose.rpm == 20, f"rpm={getattr(loose, 'rpm', None)}")
+    os.environ.pop("TESTPOOL_RPM", None)
 
     # --- a dry chain stops asking -------------------------------------------
     # chapter 55 logged 618 "no pool left" failures and chapter 56 842, one per
