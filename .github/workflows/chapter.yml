@@ -168,7 +168,11 @@ jobs:
           # report instead of costing the whole chapter its PDF.
           PAGE_FAST: "1"
           TRANSLATE_BATCH: "10"
-          TRANSLATE_RPM: "30"
+          # every pool paces at the limit it declares: cloudflare 60 a minute,
+          # groq 10 because its 8,000 tokens a minute bind before its 30
+          # requests do, gemini 12. A global cap can still be set here as
+          # TRANSLATE_RPM, and one pool can be slowed on its own with
+          # GROQ_RPM, CLOUDFLARE_RPM, CLOUDFLARE2_RPM or GEMINI_RPM
           MAX_PAGES: "60"
           MIN_OCR_CONF: "40"
           PAGE_TARGET_RATIO: "1.45"
