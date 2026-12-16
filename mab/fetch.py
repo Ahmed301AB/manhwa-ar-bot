@@ -161,7 +161,12 @@ def _login_wall(url: str, final_url: str, html: str) -> bool:
     if "/login" in urlparse(final_url).path.lower():
         return True
     low = html.lower()
-    return 'name="password"' in low or "returnTo=" in final_url
+if 'name="password"' not in low and "returnTo=" not in final_url:
+        return False
+    # Plenty of readers carry a sign-in form in the header of every page,
+    # chapter pages included. A page that also carries the chapter images
+    # is the chapter, whatever its header holds.
+    return len(_images_in_text(html.replace("\\/", "/"))) < 3
 
 
 def get_html(url: str, cfg, session: requests.Session | None = None, tries: int = 2) -> str:
@@ -301,7 +306,7 @@ def _html_via_proxy(url: str, cfg) -> str:
 
 # anything that looks like a chapter image, wherever the text came from
 _TEXT_IMAGE = re.compile(r"https?://[^\s\"'<>()\[\]]+?\.(?:jpe?g|png|webp)(?:\?[^\s\"'<>()\[\]]*)?", re.I)
-_TEXT_JUNK = re.compile(r"logo|avatar|favicon|banner|sprite|icon|placeholder|/ads?/", re.I)
+_TEXT_JUNK = re.compile(r"logo|avatar|favicon|banner|sprite|icon|placeholder|/ads?/|-cover-|rolia-end|makima", re.I)
 
 
 def _images_in_text(text: str) -> list[str]:
@@ -641,5 +646,11 @@ def resolve_input(text: str, cfg) -> str:
             guess = href[: m.start()] + m.group(1) + f"{number:g}" + href[m.end():]
             log.info("chapter %g not linked from %s; trying %s", number, series, guess)
             return guess
-    raise FetchError(f"chapter {number:g} is not linked from {series}")
+    # Some series pages (roliascan.com) wall the HTML behind a sign-in and
+    # only the reader text comes back, with no chapter links in it. Their
+    # chapter URLs still follow the usual /chapter-N/ shape under the
+    # series path, so try that before giving up.
+    guess = series.rstrip("/") + f"/chapter-{number:g}/"
+    log.info("chapter %g not linked from %s; trying %s", number, series, guess)
+    return guess
 
