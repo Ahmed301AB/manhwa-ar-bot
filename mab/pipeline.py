@@ -2711,7 +2711,11 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     if _mark_dark:
         _meds = sorted(_d for _r, _s, _d in _mark_dark)
         _line_val = _meds[max(0, len(_meds) // 10)]
-        _limit = max(70.0, _line_val + 45.0)
+        # Relative to the line's own ink, not a fixed step above it: on a line
+        # drawn in a lighter grey (p3's "YOU'LL BE WATCHING ME, RIGHT?", ink
+        # median 98) a fixed 45 let the letters' own light halves through and
+        # the balloon kept 31% of its English and lost its Arabic.
+        _limit = max(70.0, 1.8 * _line_val + 20.0)
         _hs = sorted(_letter_h) or [0]
         _line_h0 = float(np.median(_hs))
         _dropped = 0
