@@ -1164,6 +1164,7 @@ def _snap_to_ink(orig, box, pad_frac=0.35):
     bh, bw = ink.shape
     bx0, by0 = x0 - wx0, y0 - wy0
     bx1, by1 = x1 - wx0, y1 - wy0
+    _cand = []
     for rid in range(1, n + 1):
         sl = objs[rid - 1]
         if sl is None:
@@ -1173,11 +1174,28 @@ def _snap_to_ink(orig, box, pad_frac=0.35):
                 or sl[0].stop >= bh or sl[1].stop >= bw):
             continue
         hh = sl[0].stop - sl[0].start
+        ww = sl[1].stop - sl[1].start
         if hh < 3 or hh > 1.6 * h:
             continue
         oy = min(sl[0].stop, by1) - max(sl[0].start, by0)
         ox = min(sl[1].stop, bx1) - max(sl[1].start, bx0)
         if oy <= 0 or ox <= 0:
+            continue
+        _a = int((lab[sl] == rid).sum())
+        _cand.append((rid, sl, hh, ww, _a, _a / float(max(1, hh * ww))))
+    # The snap must land on the letters, not on whatever else is dark near the
+    # line. On roliascan chapter 33 page 13 it grew onto the balloon's border,
+    # which then became the box the erase and the whitening were bounded by, and
+    # the border was wiped with the letters. A border or a drawn line fills two
+    # percent of its own box; a letter fills twenty to sixty.
+    _hs = [c[2] for c in _cand if c[5] >= 0.12 and c[4] >= 25]
+    _med = float(np.median(_hs)) if _hs else 0.5 * h
+    for rid, sl, hh, ww, _a, _fill in _cand:
+        if _fill < 0.08:
+            continue
+        if hh > 1.6 * _med:
+            continue
+        if ww > 6.0 * _med and _fill < 0.15:
             continue
         keep[sl] |= lab[sl] == rid
     if int(keep.sum()) < 20:
