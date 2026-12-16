@@ -237,19 +237,24 @@ def get_html(url: str, cfg, session: requests.Session | None = None, tries: int 
     proxied = _via_reader(url, cfg)
     if proxied:
         if _login_wall(url, url, proxied):
+            # walled for the reader as well; the byte proxy below is another
+            # address again, so keep going instead of giving up here
             var, raw = _cookie_env_for(url)
             if not var:
-                raise FetchError(
+                last = FetchError(
                     f"{urlparse(url).netloc} shows a sign-in page to the reader too; "
                     "this site needs a logged-in session to show a chapter."
                 )
-            raise FetchError(
-                f"{urlparse(url).netloc} shows a sign-in page to the reader too"
-                + (" even with " + var + " set." if raw else f"; set {var}.")
-            )
-        log.info("fetched %s through a reader proxy after the direct request was refused",
-                 urlparse(url).netloc)
-        return proxied
+            else:
+                last = FetchError(
+                    f"{urlparse(url).netloc} shows a sign-in page to the reader too"
+                    + (" even with " + var + " set." if raw else f"; set {var}.")
+                )
+            log.warning("%s", last)
+        else:
+            log.info("fetched %s through a reader proxy after the direct request was refused",
+                     urlparse(url).netloc)
+            return proxied
     # The reader can be rate-limited or walled too; a byte proxy hands back the
     # page's own HTML from yet another address.
     proxied = _html_via_proxy(url, cfg)
