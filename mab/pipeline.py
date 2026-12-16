@@ -1108,6 +1108,13 @@ def _letter_ink(cur, src) -> int:
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
         if hh > 80 or ww > 260:
             continue
+        # A border arc that crosses the box is not English that survived: its
+        # ink fills a few percent of its own box, where a letter fills twenty to
+        # sixty. Counted as English it kept a balloon in English on roliascan
+        # chapter 33 page 13 whose letters the erase had cleared completely -
+        # every pixel the gate counted there was the balloon outline.
+        if int(sizes[rid]) < 0.08 * hh * ww:
+            continue
         pad = max(6, hh // 2)
         py0, py1 = max(0, sl[0].start - pad), min(src.shape[0], sl[0].stop + pad)
         px0, px1 = max(0, sl[1].start - pad), min(src.shape[1], sl[1].stop + pad)
@@ -2129,7 +2136,8 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                 _py = max(8, min(24, (blk.y1 - blk.y0) // 16))
                 _wide = (max(0, blk.x0 - _px), max(0, blk.y0 - _py),
                          min(img.width, blk.x1 + _px), min(img.height, blk.y1 + _py))
-                _own = _erase_letters(img, orig, blk.box, regions=[_wide], avoid=painted)
+                _own = _erase_letters(img, orig, blk.box, regions=[_wide], avoid=painted,
+                                          text_box=blk.box)
                 if _own is not None:
                     _allow = (max(0, _wide[0] - 8), max(0, _wide[1] - 8),
                               min(img.width, _wide[2] + 8), min(img.height, _wide[3] + 8))
@@ -2713,6 +2721,19 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
         log.info("erase at %s: %d letter-height marks kept, %d too big, %d off the "
                  "crop, %d joined marks taken",
                  (x0, y0, x1, y1), len(_letter_h), len(_rejected), len(_edge_skipped), _took)
+    if text_box is not None:
+        # The erase works in a region widened past the block so a clipped word
+        # end is in reach, and on roliascan chapter 33 page 13 that widening
+        # reached the balloon's border: letter-sized marks outside the line's
+        # own box are the drawing, not the line.
+        _tx0 = max(0, int(text_box[0]) - x0 - 4)
+        _ty0 = max(0, int(text_box[1]) - y0 - 4)
+        _tx1 = min(bw, int(text_box[2]) - x0 + 4)
+        _ty1 = min(bh, int(text_box[3]) - y0 + 4)
+        _clip = np.zeros_like(keep)
+        if _tx1 > _tx0 and _ty1 > _ty0:
+            _clip[_ty0:_ty1, _tx0:_tx1] = True
+        keep &= _clip
     if int(keep.sum()) < 12:
         return None
     if dark_ground:
