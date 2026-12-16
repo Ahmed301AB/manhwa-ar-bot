@@ -2729,13 +2729,26 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
         # has to be both lighter than the line and coloured to be art.
         _tint = float(np.median((crop_rgb.max(axis=2) - crop_rgb.min(axis=2))[ink])) if int(ink.sum()) else 0.0
         _chroma_lim = _tint + 12.0
+        # Colour is one signal, not the gate: a greyscale chapter has grey
+        # scribbles and grey lettering, and a rule that needs colour would erase
+        # them both. The line's own text rows are the second signal. A mark that
+        # sits in the rows its lettering occupies is lettering; one that sits
+        # outside them is a drawing, whatever colour it is.
+        _dark_rows = np.zeros(crop.shape[0], dtype=bool)
+        for _r2, _s2, _d2, _c2 in _mark_dark:
+            if _d2 <= _limit:
+                _dark_rows[_s2[0].start:_s2[0].stop] = True
         for _rid, _sl, _d, _ch in _mark_dark:
             _h = _sl[0].stop - _sl[0].start
+            _span = max(1, _sl[0].stop - _sl[0].start)
+            _in_rows = float(_dark_rows[_sl[0].start:_sl[0].stop].mean())
+            _off_rows = _in_rows < 0.5
             # Only a mark as tall as the line can be a drawing. A short light
             # sliver is the soft bottom of a letter the erase has to take, and
             # holding it back left six grey ghosts of the line on the same
             # balloon this rule was written for.
-            if (_d > _limit and _h >= 0.6 * _line_h0 and _ch >= _chroma_lim):
+            if (_d > _limit and _h >= 0.6 * _line_h0
+                    and (_ch >= _chroma_lim or _off_rows)):
                 keep[_sl] &= ~(lab[_sl] == _rid)
                 _dropped += 1
         if _dropped:
