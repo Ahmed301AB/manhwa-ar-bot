@@ -161,7 +161,7 @@ def _login_wall(url: str, final_url: str, html: str) -> bool:
     if "/login" in urlparse(final_url).path.lower():
         return True
     low = html.lower()
-if 'name="password"' not in low and "returnTo=" not in final_url:
+    if 'name="password"' not in low and "returnTo=" not in final_url:
         return False
     # Plenty of readers carry a sign-in form in the header of every page,
     # chapter pages included. A page that also carries the chapter images
