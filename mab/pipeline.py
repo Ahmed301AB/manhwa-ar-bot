@@ -2700,7 +2700,10 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
             continue
         keep[sl] |= (lab[sl] == rid)
         _letter_h.append(h)
-        _mark_dark.append((rid, sl, float(np.median(crop[sl][lab[sl] == rid]))))
+        _sel = (lab[sl] == rid)
+        _rgb = crop_rgb[sl][_sel]
+        _chroma = float(np.median(_rgb.max(axis=1) - _rgb.min(axis=1))) if _rgb.size else 0.0
+        _mark_dark.append((rid, sl, float(np.median(crop[sl][_sel])), _chroma))
     # A drawing inside the box is not lettering, even when the OCR read part of
     # it as a letter. On roliascan chapter 33 page 13 a grey scribble sits under
     # the last line of a balloon, the OCR took three of its strokes for "ike",
@@ -2709,7 +2712,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     # measure of how dark its lettering is here, and a mark much lighter than
     # that is art the reader keeps.
     if _mark_dark:
-        _meds = sorted(_d for _r, _s, _d in _mark_dark)
+        _meds = sorted(_d[2] for _d in _mark_dark)
         _line_val = _meds[max(0, len(_meds) // 10)]
         # Relative to the line's own ink, not a fixed step above it: on a line
         # drawn in a lighter grey (p3's "YOU'LL BE WATCHING ME, RIGHT?", ink
@@ -2719,13 +2722,20 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
         _hs = sorted(_letter_h) or [0]
         _line_h0 = float(np.median(_hs))
         _dropped = 0
-        for _rid, _sl, _d in _mark_dark:
+        # Coloured is the second signal, and it is the one that separates a
+        # drawing from lettering drawn in grey: on roliascan chapter 33 page 13
+        # the scribble reads chroma 34 against neutral lettering, while chapter
+        # 56's light grey "PS SNS" reads 14 against a page tint of 18. A mark
+        # has to be both lighter than the line and coloured to be art.
+        _tint = float(np.median((crop_rgb.max(axis=2) - crop_rgb.min(axis=2))[ink])) if int(ink.sum()) else 0.0
+        _chroma_lim = _tint + 12.0
+        for _rid, _sl, _d, _ch in _mark_dark:
             _h = _sl[0].stop - _sl[0].start
             # Only a mark as tall as the line can be a drawing. A short light
             # sliver is the soft bottom of a letter the erase has to take, and
             # holding it back left six grey ghosts of the line on the same
             # balloon this rule was written for.
-            if _d > _limit and _h >= 0.6 * _line_h0:
+            if (_d > _limit and _h >= 0.6 * _line_h0 and _ch >= _chroma_lim):
                 keep[_sl] &= ~(lab[_sl] == _rid)
                 _dropped += 1
         if _dropped:
