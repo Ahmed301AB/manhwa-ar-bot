@@ -356,7 +356,17 @@ def _enclosed_paper(orig_arr, box, region, pad: int = 30, inset: int = 4):
         if not cand:
             return None
         idx = max(cand, key=lambda c: int(sizes[c]))
-    m = ndimage.binary_fill_holes(lab == idx)
+    m = lab == idx
+    # Fill the small holes, which are paper noise, and leave the big ones: a
+    # drawn stroke inside the balloon is a hole in the paper, and filling it
+    # put the mask back over the drawing the smoothness test had just removed
+    # (roliascan chapter 33 page 13).
+    _ilab, _inum = ndimage.label(~m)
+    if _inum:
+        _isz = np.bincount(_ilab.ravel())
+        for _i in range(1, _inum + 1):
+            if _isz[_i] <= 200:
+                m = m | (_ilab == _i)
     # The English inside the balloon cuts its paper into one band per line, and
     # a flood from the centre finds one band: that band is the strip a three-line
     # balloon was lettered into. Every band that shares the box's own area is the
@@ -385,6 +395,55 @@ def _enclosed_paper(orig_arr, box, region, pad: int = 30, inset: int = 4):
     return ox, oy, ndimage.binary_erosion(m, iterations=max(1, inset))
 
 
+def _surviving_art(img, win, dark: int = 200, inset: int = 3):
+    """Ink that is not paper and is still on the page, in page coordinates.
+
+    The erase has already taken the English off this image, so a mark that is
+    still darker than paper inside the balloon is art the reader keeps: a
+    sketch, a sound effect, a drawn swoosh. The Arabic may not be laid over it.
+    On roliascan chapter 33 page 13 a grey scribble sits across the bottom of a
+    balloon and the last Arabic line was drawn on top of it.
+
+    The mask stops short of the balloon's own border, which is dark too, and it
+    is measured on the image being drawn on, so what the erase already removed
+    is not counted as art.
+    """
+    if win is None:
+        return None
+    from scipy import ndimage
+    ox, oy, m = win
+    arr = np.asarray(img.convert("L"))
+    h, w = arr.shape[:2]
+    full = np.zeros((h, w), dtype=bool)
+    mx0, my0 = max(0, int(ox)), max(0, int(oy))
+    mx1, my1 = min(w, int(ox) + m.shape[1]), min(h, int(oy) + m.shape[0])
+    if mx1 - mx0 < 8 or my1 - my0 < 8:
+        return None
+    inner = ndimage.binary_erosion(m[my0 - oy:my1 - oy, mx0 - ox:mx1 - ox],
+                                   iterations=max(1, inset))
+    full[my0:my1, mx0:mx1] = (arr[my0:my1, mx0:mx1] < dark) & inner
+    if not full.any():
+        return None
+    return full
+
+
+def _clear_of_art(win, art):
+    """The same window with the surviving art taken out of its paper."""
+    if win is None or art is None:
+        return win
+    ox, oy, m = win
+    h, w = art.shape[:2]
+    x0, y0 = max(0, int(ox)), max(0, int(oy))
+    x1, y1 = min(w, int(ox) + m.shape[1]), min(h, int(oy) + m.shape[0])
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return win
+    out = m.copy()
+    out[y0 - oy:y1 - oy, x0 - ox:x1 - ox] &= ~art[y0:y1, x0:x1]
+    if not out.any():
+        return win
+    return ox, oy, out
+
+
 def _paper_window(img, box, grow: float = 2.6):
     """The bubble's own paper around this box, as (ox, oy, mask), or None.
 
@@ -410,6 +469,16 @@ def _paper_window(img, box, grow: float = 2.6):
     from PIL import ImageFilter
     a = np.asarray(crop.filter(ImageFilter.MedianFilter(9))).astype(np.int16)
     light = a > 205
+    # Bright is not paper: a drawn stroke in a pale colour reads as bright as
+    # the balloon it sits in. Paper is flat, a stroke has edges, so paper is the
+    # bright area that is also smooth.
+    try:
+        _raw = np.asarray(crop).astype(np.float32)
+        _mean = ndimage.uniform_filter(_raw, size=7)
+        _var = ndimage.uniform_filter(_raw * _raw, size=7) - _mean * _mean
+        light = light & (_var < 90.0)
+    except Exception:  # noqa: BLE001 - the brightness mask still stands
+        pass
     lab, n = ndimage.label(light)
     if not n:
         return None
@@ -714,6 +783,9 @@ def draw_arabic(
     # the bubble's own paper; the old fit is measured first so a page that used
     # to spill is named in the log instead of quietly improving.
     win = _paper_window(img, box)
+    if win is None:
+        log.info("p%d: no paper window for %s, the fit is not held to the paper",
+                 number, (x0, y0, x1, y1))
     # the balloon's own inside, found on the untouched page, beats the paper
     # the painted box now sits in: after the paint the bubble's paper and the
     # panel around it are one light area, and a line fitted to that area sits
@@ -721,6 +793,19 @@ def draw_arabic(
     _closed = _enclosed_paper(orig_arr, box, region)
     if _closed is not None:
         win = _closed
+    # Art inside the balloon is not free space. The English has already been
+    # erased from this image, so whatever is still darker than paper inside the
+    # balloon's paper is a drawing the reader keeps, and the Arabic may not go
+    # over it. Taking it out of the mask makes the spill test and the refit
+    # stages see it as a wall, which is what it is.
+    _art = _surviving_art(img, win)
+    if _art is not None:
+        _win_clean = _clear_of_art(win, _art)
+        _closed_clean = _clear_of_art(_closed, _art)
+        if _win_clean is not win or _closed_clean is not _closed:
+            log.info("p%d: %d px of art inside the balloon paper, kept clear of: %s",
+                     number, int(_art.sum()), (x0, y0, x1, y1))
+        win, _closed = _win_clean, _closed_clean
     if ceiling is not None and (win is None or not region):
         # The original English fitted inside its bubble, so the block's own box
         # is a ceiling the Arabic may not cross where the paper cannot be found
@@ -1061,6 +1146,16 @@ def draw_arabic(
                                 (_sx0, _sy0, _sx1, _sy1), text[:40])
         except Exception:  # noqa: BLE001 - a failed measurement must not eat the draw
             pass
+    if _art is not None:
+        # Last word on it: the box is a rectangle and the balloon's paper is
+        # not, so the fitted letters are measured against the art itself. A
+        # balloon that cannot hold its Arabic clear of the drawing goes back to
+        # its English, which is the one outcome that damages nothing.
+        _over = _spill(draw, fitted, box, (0, 0, ~_art))
+        if _over > 0.015:
+            log.warning("p%d: %.1f%% of the arabic would sit on surviving art, "
+                        "left in english: %r", number, _over * 100, text[:40])
+            return False
     y = y0 + max(0, (box_h - need_h) // 2)
     # What the renderer actually paints, measured on the image, so a draw that
     # returns true and lands somewhere else can be told from one that never

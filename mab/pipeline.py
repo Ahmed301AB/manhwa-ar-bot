@@ -2515,6 +2515,27 @@ def _outside_unchanged(img, orig, allow, tol: int = 0) -> bool:
 BALLOON_EN_TOL = 400
 
 
+def _art_px(cur, src):
+    """Pixels inside a box that are drawing, not lettering, as a mask or None.
+
+    The line's own ink says how dark its lettering is here, and a mark much
+    lighter than that is art the reader keeps: on roliascan chapter 33 page 13 a
+    grey scribble sits under the last line of a balloon, its dark cores are as
+    dark as the soft edge of the English, and counting them as English that
+    survived reported the balloon half-lettered when it was lettered clean.
+    When the whole line is grey, nothing is called art and the plain count
+    stands.
+    """
+    ink = (src < 200) & (cur < 200)
+    if int(ink.sum()) < 25:
+        return None
+    letter = float(np.percentile(src[ink], 10))
+    if letter >= 70.0:
+        return None
+    art = ink & (src > letter + 45.0)
+    return art if art.any() else None
+
+
 def _surviving_english(img, orig, before, box) -> int:
     """English left inside a balloon after the Arabic went in.
 
@@ -2539,7 +2560,14 @@ def _surviving_english(img, orig, before, box) -> int:
     keep = before[:now.shape[0], :now.shape[1]]
     if keep.shape != now.shape:
         return 0
-    return int(((o[y0:y1, x0:x1] < 120) & (now < 120) & (now == keep)).sum())
+    src = o[y0:y1, x0:x1]
+    left = (src < 120) & (now < 120) & (now == keep)
+    if not left.any():
+        return 0
+    art = _art_px(now, src)
+    if art is not None:
+        left &= ~art
+    return int(left.sum())
 
 
 def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_box=None):
@@ -2653,6 +2681,7 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     keep = np.zeros_like(ink)
     _rejected: list = []
     _letter_h: list = []
+    _mark_dark: list = []
     _edge_skipped: list = []
     for rid in range(1, n + 1):
         sl = objs[rid - 1]
@@ -2671,6 +2700,34 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
             continue
         keep[sl] |= (lab[sl] == rid)
         _letter_h.append(h)
+        _mark_dark.append((rid, sl, float(np.median(crop[sl][lab[sl] == rid]))))
+    # A drawing inside the box is not lettering, even when the OCR read part of
+    # it as a letter. On roliascan chapter 33 page 13 a grey scribble sits under
+    # the last line of a balloon, the OCR took three of its strokes for "ike",
+    # and the erase painted them out with the line: 4,240 of the scribble's
+    # 4,950 ink pixels went, 86% of the drawing. The line's own ink is the
+    # measure of how dark its lettering is here, and a mark much lighter than
+    # that is art the reader keeps.
+    if _mark_dark:
+        _meds = sorted(_d for _r, _s, _d in _mark_dark)
+        _line_val = _meds[max(0, len(_meds) // 10)]
+        _limit = max(70.0, _line_val + 45.0)
+        _hs = sorted(_letter_h) or [0]
+        _line_h0 = float(np.median(_hs))
+        _dropped = 0
+        for _rid, _sl, _d in _mark_dark:
+            _h = _sl[0].stop - _sl[0].start
+            # Only a mark as tall as the line can be a drawing. A short light
+            # sliver is the soft bottom of a letter the erase has to take, and
+            # holding it back left six grey ghosts of the line on the same
+            # balloon this rule was written for.
+            if _d > _limit and _h >= 0.6 * _line_h0:
+                keep[_sl] &= ~(lab[_sl] == _rid)
+                _dropped += 1
+        if _dropped:
+            log.info("erase at %s: %d marks lighter than the line (median %d, "
+                     "limit %d) kept as art", (x0, y0, x1, y1), _dropped,
+                     int(_line_val), int(_limit))
     # Bold display lettering is drawn as one connected mass: the letters touch,
     # so a whole word comes out as a single mark wider than the crop test above
     # allows, was taken for art, and was never erased. On chapter 24 those marks
