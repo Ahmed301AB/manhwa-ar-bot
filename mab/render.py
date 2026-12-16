@@ -976,7 +976,46 @@ def draw_arabic(
                 _left = ((_o[_sy0:_sy1, _sx0:_sx1] < 120)
                          & (_c[_sy0:_sy1, _sx0:_sx1] < 120))
                 _n = int(_left.sum())
-                if _n > LETTER_KEEP_PX:
+                # Count what is letter-shaped, not what is dark: the balloon's
+                # border is dark too, and counting it as English fired the
+                # whitening on balloons whose letters the erase had already
+                # cleared. The border then went white with them.
+                _keep = None
+                _lab = None
+                _n_letters = _n
+                try:
+                    from scipy import ndimage as _ndi0
+                    _lab0, _count0 = _ndi0.label(_left, structure=np.ones((3, 3)))
+                    if _count0:
+                        _gh0, _gw0 = _left.shape
+                        _cand0 = []
+                        for _i0, _sl0 in enumerate(_ndi0.find_objects(_lab0), 1):
+                            if _sl0 is None:
+                                continue
+                            _bh0 = _sl0[0].stop - _sl0[0].start
+                            _bw0 = _sl0[1].stop - _sl0[1].start
+                            _a0 = int((_lab0[_sl0] == _i0).sum())
+                            _cand0.append((_i0, _sl0, _bh0, _bw0, _a0,
+                                           _a0 / float(max(1, _bh0 * _bw0))))
+                        _hs0 = [_c[2] for _c in _cand0 if _c[5] >= 0.12 and _c[4] >= 25]
+                        _med0 = (float(np.median(_hs0)) if _hs0
+                                 else max(6.0, 0.5 * _gh0))
+                        _keep0 = np.zeros(_count0 + 1, dtype=bool)
+                        for _i0, _sl0, _bh0, _bw0, _a0, _f0 in _cand0:
+                            _in0 = (_sl0[0].start > 0 and _sl0[1].start > 0
+                                    and _sl0[0].stop < _gh0 and _sl0[1].stop < _gw0)
+                            _keep0[_i0] = (_in0 and _f0 >= 0.08
+                                           and _bh0 <= 1.6 * _med0
+                                           and _a0 >= 25
+                                           and not (_bw0 > 6.0 * _med0 and _f0 < 0.15))
+                        _keep = _keep0
+                        _lab = _lab0
+                        _n_letters = int(_keep0.sum())
+                except Exception:  # noqa: BLE001 - fall back to the plain count
+                    _keep = None
+                    _lab = None
+                    _n_letters = _n
+                if _n_letters > LETTER_KEEP_PX:
                     # Whiten what the eraser missed instead of refusing the
                     # draw: chapter 56 rolled back 12 translated balloons
                     # here and shipped them in English. The guard box holds
@@ -990,33 +1029,19 @@ def draw_arabic(
                     # separate shapes. Whitening every dark pixel would
                     # eat the border too, so keep only components that
                     # neither span the box nor cover much of it.
-                    _mask = _left.copy()
-                    try:
-                        from scipy import ndimage as _ndi
-                        _lab, _count = _ndi.label(_left)
-                        if _count:
-                            _gh, _gw = _left.shape
-                            _keep = np.zeros(_count + 1, dtype=bool)
-                            for _i, _sl in enumerate(_ndi.find_objects(_lab), 1):
-                                if _sl is None:
-                                    continue
-                                _bh = _sl[0].stop - _sl[0].start
-                                _bw = _sl[1].stop - _sl[1].start
-                                _area = int((_lab[_sl] == _i).sum())
-                                # a shape touching the guard box edge runs
-                                # on outside it: a balloon border, a beam,
-                                # a roof line. Letters sit inside the box.
-                                # Measured on chapter 56 pages 3-4, where
-                                # border and beams inside the box looked
-                                # letter-sized and were whitened away.
-                                _inside = (_sl[0].start > 0 and _sl[1].start > 0
-                                           and _sl[0].stop < _gh
-                                           and _sl[1].stop < _gw)
-                                _keep[_i] = (_inside
-                                             and _bw < 0.9 * _gw and _bh < 0.9 * _gh
-                                             and _area < 0.2 * _gw * _gh)
-                            _mask = _keep[_lab]
-                    except Exception:  # noqa: BLE001 - whiten all rather than refuse
+                    # Letter-shaped marks only. The guard box is the block
+                    # grown four pixels and on a big balloon it also holds the
+                    # border and the art: whitening every dark pixel in it took
+                    # whole balloon outlines and a sound-effect drawing on
+                    # roliascan chapter 33 (10,087 of 12,360 px in one box). A
+                    # letter fills a fair share of its own box; a border, a rail
+                    # or a drawn swoosh fills two percent of it and runs past the
+                    # letters on the line. Measure the line's own letter height
+                    # from the marks that are letter-shaped, then whiten only
+                    # those.
+                    if _keep is not None and _lab is not None:
+                        _mask = _keep[_lab]
+                    else:
                         _mask = _left.copy()
                     for _ in range(2):
                         _m = _mask.copy()
