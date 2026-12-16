@@ -190,21 +190,28 @@ def get_html(url: str, cfg, session: requests.Session | None = None, tries: int 
             if r.status_code == 200 and r.text:
                 r.encoding = r.apparent_encoding or r.encoding
                 if _login_wall(url, r.url, r.text):
+                    # The wall may be aimed at this host's address, not at every
+                    # reader: the same page opens fine from elsewhere. Do not
+                    # give up here; fall through to the proxies below, which
+                    # fetch from their own addresses.
                     var, raw = _cookie_env_for(url)
                     if not var:
-                        raise FetchError(
+                        last = FetchError(
                             f"{urlparse(url).netloc} answered with its sign-in page; this site "
                             "needs a logged-in session to show a chapter."
                         )
-                    if not raw:
-                        raise FetchError(
+                    elif not raw:
+                        last = FetchError(
                             f"{urlparse(url).netloc} answered with its sign-in page. Set {var} "
                             "to a logged-in session cookie for this site."
                         )
-                    raise FetchError(
-                        f"{urlparse(url).netloc} answered with its sign-in page even with {var} "
-                        "set, so that session is not signed in any more."
-                    )
+                    else:
+                        last = FetchError(
+                            f"{urlparse(url).netloc} answered with its sign-in page even with {var} "
+                            "set, so that session is not signed in any more."
+                        )
+                    log.warning("%s", last)
+                    break
                 return r.text
             last = FetchError(f"HTTP {r.status_code} from {urlparse(url).netloc}")
             if r.status_code in (403, 429, 503) and attempt + 1 < tries:
@@ -241,6 +248,13 @@ def get_html(url: str, cfg, session: requests.Session | None = None, tries: int 
                 + (" even with " + var + " set." if raw else f"; set {var}.")
             )
         log.info("fetched %s through a reader proxy after the direct request was refused",
+                 urlparse(url).netloc)
+        return proxied
+    # The reader can be rate-limited or walled too; a byte proxy hands back the
+    # page's own HTML from yet another address.
+    proxied = _html_via_proxy(url, cfg)
+    if proxied and not _login_wall(url, url, proxied):
+        log.info("fetched %s through a byte proxy after the direct request was refused",
                  urlparse(url).netloc)
         return proxied
     raise last or FetchError(f"could not fetch {url}")
