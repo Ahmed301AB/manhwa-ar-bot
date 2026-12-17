@@ -35,6 +35,7 @@ KEYBOARD = {
     "keyboard": [
         [{"text": "شابتر جديد"}],
         [{"text": "ترجم 5 فصول"}, {"text": "ترجم 10 فصول"}],
+        [{"text": "وقف الترجمة"}],
         [{"text": "حالة الشغل"}, {"text": "السيريس"}],
         [{"text": "صور آخر شابتر"}, {"text": "مساعدة"}],
     ],
@@ -120,6 +121,7 @@ class Bot:
         self.dispatch_detail = ""
         self.last_images: dict[int, list[Path]] = {}
         self.awaiting_batch: dict[int, int] = {}
+        self.stop_batch = threading.Event()
         self.series_file = Path(cfg.workdir) / "series.json"
         self.series = self._load_series()
         self.allowed = {
@@ -564,6 +566,41 @@ class Bot:
             else:
                 self.busy.release()
 
+    def cancel_remote(self) -> bool:
+        """Cancel the chapter run currently running on GitHub, if any."""
+        token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+        repo = os.environ.get("GITHUB_REPO", "").strip()
+        if not (token and repo):
+            return False
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        try:
+            r = self.session.get(
+                f"https://api.github.com/repos/{repo}/actions/workflows/chapter.yml/runs"
+                "?status=in_progress&per_page=5",
+                headers=headers, timeout=20,
+            )
+            runs = r.json().get("workflow_runs") or []
+            if not runs:
+                r = self.session.get(
+                    f"https://api.github.com/repos/{repo}/actions/workflows/chapter.yml/runs"
+                    "?status=queued&per_page=5",
+                    headers=headers, timeout=20,
+                )
+                runs = r.json().get("workflow_runs") or []
+            if not runs:
+                return False
+            run_id = runs[0]["id"]
+            r = self.session.post(
+                f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/cancel",
+                headers=headers, timeout=20,
+            )
+            log.info("cancel run %s: HTTP %s", run_id, r.status_code)
+            return r.status_code in (202, 204)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("cancel failed: %s", exc)
+            return False
+
     def wait_remote_done(self, since: float, timeout: int = 2700) -> bool:
         """Wait until the newest dispatched chapter run finishes."""
         token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
@@ -573,6 +610,8 @@ class Bot:
         deadline = time.time() + timeout
         seen = False
         while time.time() < deadline:
+            if self.stop_batch.is_set():
+                return False
             time.sleep(15)
             try:
                 r = self.session.get(
@@ -607,7 +646,11 @@ class Bot:
             chapters = [start + i for i in range(count)]
             label = "، ".join(f"{c:g}" for c in chapters)
             self.send(chat_id, f"تمام، هترجم {count} فصول ورا بعض: {label}\nكل فصل هيوصلك أول ما يخلص.")
+            self.stop_batch.clear()
             for idx, chapter in enumerate(chapters, 1):
+                if self.stop_batch.is_set():
+                    self.send(chat_id, "وقفت السلسلة زي ما طلبت.")
+                    return
                 status = self.call(
                     "sendMessage", chat_id=chat_id,
                     text=f"⏳ فصل {chapter:g} ({idx} من {count}) بيترجم…",
@@ -620,6 +663,9 @@ class Bot:
                     self.send(chat_id, "وقفت السلسلة هنا عشان الإرسال فشل.")
                     return
                 if not self.wait_remote_done(since):
+                    if self.stop_batch.is_set():
+                        self.send(chat_id, "وقفت السلسلة زي ما طلبت.")
+                        return
                     self.send(chat_id, f"فصل {chapter:g} أخد وقت أطول من المتوقع، وقفت السلسلة هنا.")
                     return
             self.send(chat_id, f"✅ خلصت السلسلة: {count} فصول ({label}).")
@@ -646,6 +692,14 @@ class Bot:
 
         if text == "شابتر جديد":
             self.send(chat_id, NEW_CHAPTER_PROMPT)
+            return
+        if text == "وقف الترجمة":
+            self.stop_batch.set()
+            self.awaiting_batch.pop(chat_id, None)
+            if self.cancel_remote():
+                self.send(chat_id, "بوقف الترجمة اللي شغالة دلوقتي…")
+            else:
+                self.send(chat_id, "مفيش ترجمة شغالة دلوقتي أوقفها.")
             return
         if text in ("ترجم 5 فصول", "ترجم 10 فصول"):
             count = 5 if "5" in text else 10
