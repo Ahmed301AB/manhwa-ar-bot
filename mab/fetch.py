@@ -166,7 +166,13 @@ def _login_wall(url: str, final_url: str, html: str) -> bool:
     # Plenty of readers carry a sign-in form in the header of every page,
     # chapter pages included. A page that also carries the chapter images
     # is the chapter, whatever its header holds.
-    return len(_images_in_text(html.replace("\\/", "/"))) < 3
+    if len(_images_in_text(html.replace("\\/", "/"))) >= 3:
+        return False
+    # a series page carries few images but links its chapters; that is the
+    # series page, not a wall, whatever sign-in form its header holds
+    if re.search(r"/read/[^\"']+/ch\d+-\d+", html) or "/chapter-" in html:
+        return False
+    return True
 
 
 def get_html(url: str, cfg, session: requests.Session | None = None, tries: int = 2) -> str:
@@ -474,7 +480,7 @@ def find_chapter_links(html: str, base_url: str) -> list[tuple[str, str]]:
     for a in soup.find_all("a", href=True):
         href = a["href"]
         label = " ".join(a.get_text(" ", strip=True).split())[:80]
-        if CHAPTER_HREF.search(href) or CHAPTER_HREF.search(label):
+        if CHAPTER_HREF.search(href) or CHAPTER_HREF.search(label) or re.search(r"/read/[^/]+/ch\d+-\d+", href):
             out.append((label, urljoin(base_url, href)))
     return out
 
@@ -641,6 +647,16 @@ def resolve_input(text: str, cfg) -> str:
     # pattern is still visible in those two links, so swap the number in
     # one of them instead of giving up.
     for _label, href in links:
+        # roliascan.com links look like /read/<slug>/ch1-6402/: the trailing
+        # id grows with the chapter, so swap both numbers together. Guessing
+        # /chapter-N/ under the series path lands on a different series there.
+        m_id = re.search(r"(ch)(\d+)-(\d+)", href, re.I)
+        if m_id:
+            base_ch, base_id = int(m_id.group(2)), int(m_id.group(3))
+            guess = (href[: m_id.start()] + m_id.group(1) + f"{number:g}-"
+                     + str(base_id + int(number) - base_ch) + href[m_id.end():])
+            log.info("chapter %g not linked from %s; trying %s", number, series, guess)
+            return guess
         m = re.search(r"(chapter[-_/]?)\d+(?:\.\d+)?", href, re.I)
         if m:
             guess = href[: m.start()] + m.group(1) + f"{number:g}" + href[m.end():]
