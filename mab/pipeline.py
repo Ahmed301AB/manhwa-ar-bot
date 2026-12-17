@@ -4678,6 +4678,7 @@ def run(
     scratch = Path(cfg.workdir) / f"pages_{int(time.time() * 1000)}"
     scratch.mkdir(parents=True, exist_ok=True)
     page_files: list[Path] = []
+    page_reports: dict[int, Report] = {}
     seen: dict[bytes, int] = {}
     used = 0
     total = len(sources)
@@ -4749,6 +4750,7 @@ def run(
                 for name in ("ocr", "translate", "draw", "slice"):
                     timings[name] += ltim.get(name, 0.0)
                 _merge(rep, lrep)
+                page_reports[num] = lrep
                 log.info(
                     "page %d/%d done: ocr %.2f translate %.2f draw %.2f",
                     i, total, ltim.get("ocr", 0.0), ltim.get("translate", 0.0),
@@ -4861,17 +4863,111 @@ def run(
         rep.pages_used = used
         # a chapter that still holds English inside a bubble is the exact thing
         # that was rejected on 8 Dec. Every line gets its solo retries inside the
-        # page loop; whatever is left after the last page fails the chapter with
-        # a count, and no PDF is built.
+        # page loop; whatever is left after the last page is named in the note.
         # the lines the page loop lost get one more pass before the chapter is
         # judged: a pool that was busy at page nine has had minutes to come back
         # by the time the last page is drawn
+        _brought_back = 0
         try:
             _rq = getattr(translator, "retry_untranslated", None)
             if _rq is not None:
-                _rq()
+                _brought_back = int(_rq() or 0)
         except Exception as _exc:  # noqa: BLE001 - a retry must never end the run
             log.warning("re-queue failed: %s", _exc)
+        # The review pass Ahmed asked for. The re-queue above only fills the
+        # translation cache: the pages are already written to scratch files, so
+        # a line it brings back is not on any page until that page is lettered
+        # again. So the pages that still hold English are lettered once more,
+        # from the untouched source, before the PDF is built. The lines that
+        # already translated answer from the cache and cost no allowance; the
+        # ones that were left go through the chain again, batch and rescue.
+        # Bounded three ways so it cannot eat the chapter: at most six pages,
+        # at most six minutes, and never past thirty-eight minutes from the
+        # start, which leaves the PDF its room inside the job's forty-five.
+        # A page whose review fails keeps its first lettering exactly as it
+        # was. When every pool is spent and the re-queue brought nothing back,
+        # there is nothing a second lettering can draw, so it is skipped and
+        # the chapter ships with its count, as before.
+        _review_pages = []
+        for _t in list(rep.leftover_english) + list(rep.untranslated):
+            _head = str(_t).split(":", 1)[0]
+            if _head.startswith("p") and _head[1:].isdigit():
+                _n = int(_head[1:])
+                if _n not in _review_pages:
+                    _review_pages.append(_n)
+        _review_pages.sort()
+        _chain_dry = False
+        try:
+            _chain_dry = bool(translator._chain_dry())
+        except Exception:  # noqa: BLE001 - an unknown chain is asked, not assumed dry
+            _chain_dry = False
+        _review_deadline = min(started + 38 * 60, time.time() + 6 * 60)
+        if (_review_pages and cfg.provider != "none" and not skipped_budget
+                and (_brought_back or not _chain_dry)):
+            log.info("review pass: %d page(s) still hold english (%s), %d line(s) "
+                     "brought back; re-lettering up to %d of them",
+                     len(_review_pages),
+                     ", ".join(str(_p) for _p in _review_pages[:12]),
+                     _brought_back, min(6, len(_review_pages)))
+            translator.closing = False
+            for _num in _review_pages[:6]:
+                if time.time() >= _review_deadline:
+                    log.warning("review pass stopped on its time cap; page %d and "
+                                "any after it keep their first lettering", _num)
+                    break
+                if not 1 <= _num <= len(sources) or _num not in page_reports:
+                    continue
+                try:
+                    _src = sources[_num - 1]
+                    _img = (Image.open(_src).convert("RGB") if image_paths
+                            else download_one(_src, cfg, referer))
+                    _reset_chapter_state()
+                    _lrep, _ltim = Report(), {}
+                    _pieces = _render_page(_img, cfg, translator, _lrep, _num,
+                                           debug_dir, verify, _ltim)
+                except Exception as _exc:  # noqa: BLE001 - first lettering stands
+                    log.warning("review pass page %d failed, first lettering "
+                                "kept: %s", _num, _exc)
+                    continue
+                _stale = [_p for _p in page_files
+                          if _p.name.startswith(f"p{_num:03d}_")]
+                for _p in _stale:
+                    page_files.remove(_p)
+                _write_page(_num, _pieces, _img)
+                for _p in _stale:
+                    if _p not in page_files:
+                        _p.unlink(missing_ok=True)
+                _old = page_reports[_num]
+                for _name in ("untranslated", "draw_failures", "dropped", "notes",
+                              "leftover_english", "ink_damage"):
+                    for _entry in getattr(_old, _name):
+                        if _entry in getattr(rep, _name):
+                            getattr(rep, _name).remove(_entry)
+                for _name in ("blocks", "translated", "skipped_no_arabic",
+                              "skipped_credit", "skipped_sfx", "skipped_no_bubble",
+                              "balloons_total", "balloons_arabic",
+                              "balloons_partial", "balloons_english",
+                              "balloons_blank", "late_draws", "balloon_regions",
+                              "regions_arabic", "regions_plain"):
+                    setattr(rep, _name, getattr(rep, _name) - getattr(_old, _name))
+                _merge(rep, _lrep)
+                page_reports[_num] = _lrep
+                log.info("review pass page %d re-lettered: %d leftover line(s) "
+                         "on it now", _num, len(_lrep.leftover_english))
+            getattr(translator, "close", lambda: None)()
+            # a line the review drew is no longer untranslated, whatever list
+            # the first pass left it in: the cache holding Arabic for it is
+            # the proof, and the note below counts from that list
+            try:
+                _still = getattr(translator, "untranslated", None)
+                if _still:
+                    _still[:] = [
+                        _t for _t in _still
+                        if not _ARABIC.search(
+                            translator.cache.get(translator._key(_t), "") or "")
+                    ]
+            except Exception:  # noqa: BLE001 - the count is not worth the run
+                pass
         missed = getattr(translator, "untranslated", None) or []
         _why = (getattr(translator, "last_reason", "") or "").strip()
         if missed and _why:
