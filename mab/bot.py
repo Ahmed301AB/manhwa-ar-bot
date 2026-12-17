@@ -5,6 +5,7 @@ web host, or in Docker with no public URL, webhook or domain.
 """
 from __future__ import annotations
 
+import calendar
 import html
 import json
 import logging
@@ -33,6 +34,7 @@ HELP = """• رقم الشابتر لوحده كفاه، مثلاً: 21
 KEYBOARD = {
     "keyboard": [
         [{"text": "شابتر جديد"}],
+        [{"text": "ترجم 5 فصول"}, {"text": "ترجم 10 فصول"}],
         [{"text": "حالة الشغل"}, {"text": "السيريس"}],
         [{"text": "صور آخر شابتر"}, {"text": "مساعدة"}],
     ],
@@ -117,6 +119,7 @@ class Bot:
         self.dispatch_problem = ""
         self.dispatch_detail = ""
         self.last_images: dict[int, list[Path]] = {}
+        self.awaiting_batch: dict[int, int] = {}
         self.series_file = Path(cfg.workdir) / "series.json"
         self.series = self._load_series()
         self.allowed = {
@@ -561,6 +564,70 @@ class Bot:
             else:
                 self.busy.release()
 
+    def wait_remote_done(self, since: float, timeout: int = 2700) -> bool:
+        """Wait until the newest dispatched chapter run finishes."""
+        token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+        repo = os.environ.get("GITHUB_REPO", "").strip()
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        deadline = time.time() + timeout
+        seen = False
+        while time.time() < deadline:
+            time.sleep(15)
+            try:
+                r = self.session.get(
+                    f"https://api.github.com/repos/{repo}/actions/workflows/chapter.yml/runs"
+                    "?event=repository_dispatch&per_page=5",
+                    headers=headers, timeout=20,
+                )
+                runs = r.json().get("workflow_runs") or []
+            except Exception as exc:  # noqa: BLE001
+                log.warning("batch run watch failed: %s", exc)
+                continue
+            for run_info in runs:
+                created = run_info.get("created_at") or ""
+                try:
+                    ts = calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ"))
+                except Exception:
+                    ts = 0
+                if ts >= since - 120:
+                    seen = True
+                    if run_info.get("status") == "completed":
+                        return True
+                    break
+            if seen:
+                continue
+        return False
+
+    def run_batch(self, chat_id: int, start: float, count: int) -> None:
+        if not self.busy.acquire(blocking=False):
+            self.send(chat_id, "في شابتر شغال دلوقتي، خلّيني أخلصه الأول 🙏")
+            return
+        try:
+            chapters = [start + i for i in range(count)]
+            label = "، ".join(f"{c:g}" for c in chapters)
+            self.send(chat_id, f"تمام، هترجم {count} فصول ورا بعض: {label}\nكل فصل هيوصلك أول ما يخلص.")
+            for idx, chapter in enumerate(chapters, 1):
+                status = self.call(
+                    "sendMessage", chat_id=chat_id,
+                    text=f"⏳ فصل {chapter:g} ({idx} من {count}) بيترجم…",
+                )
+                message_id = status["message_id"]
+                since = time.time()
+                if not self.dispatch_remote(chat_id, message_id, f"{chapter:g}"):
+                    self.edit(chat_id, message_id,
+                              dispatch_failed_text(self.dispatch_problem, self.dispatch_detail))
+                    self.send(chat_id, "وقفت السلسلة هنا عشان الإرسال فشل.")
+                    return
+                if not self.wait_remote_done(since):
+                    self.send(chat_id, f"فصل {chapter:g} أخد وقت أطول من المتوقع، وقفت السلسلة هنا.")
+                    return
+            self.send(chat_id, f"✅ خلصت السلسلة: {count} فصول ({label}).")
+        except Exception as exc:  # noqa: BLE001
+            log.exception("batch failed")
+            self.send(chat_id, "❌ السلسلة وقفت:\n<code>" + html.escape(str(exc))[:500] + "</code>")
+        finally:
+            self.busy.release()
     def worker(self):
         while True:
             chat_id, source, images = self.jobs.get()
@@ -580,6 +647,22 @@ class Bot:
         if text == "شابتر جديد":
             self.send(chat_id, NEW_CHAPTER_PROMPT)
             return
+        if text in ("ترجم 5 فصول", "ترجم 10 فصول"):
+            count = 5 if "5" in text else 10
+            self.awaiting_batch[chat_id] = count
+            self.send(chat_id, f"ابعتلي رقم أول فصل، وأنا أترجم {count} فصول ورا بعض من عنده.")
+            return
+        if chat_id in self.awaiting_batch and re.fullmatch(r"\d+(\.\d+)?", text):
+            count = self.awaiting_batch.pop(chat_id)
+            threading.Thread(target=self.run_batch, args=(chat_id, float(text), count), daemon=True).start()
+            return
+        m_range = re.fullmatch(r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)", text)
+        if m_range:
+            start, end = float(m_range.group(1)), float(m_range.group(2))
+            count = int(end - start) + 1
+            if 1 < count <= 20:
+                threading.Thread(target=self.run_batch, args=(chat_id, start, count), daemon=True).start()
+                return
         text = BUTTON_ALIASES.get(text, text)
         if text.startswith("/start"):
             self.send(chat_id, START)
