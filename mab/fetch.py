@@ -646,11 +646,28 @@ def resolve_input(text: str, cfg) -> str:
             guess = href[: m.start()] + m.group(1) + f"{number:g}" + href[m.end():]
             log.info("chapter %g not linked from %s; trying %s", number, series, guess)
             return guess
-    # Some series pages (roliascan.com) wall the HTML behind a sign-in and
-    # only the reader text comes back, with no chapter links in it. Their
-    # chapter URLs still follow the usual /chapter-N/ shape under the
-    # series path, so try that before giving up.
-    guess = series.rstrip("/") + f"/chapter-{number:g}/"
-    log.info("chapter %g not linked from %s; trying %s", number, series, guess)
-    return guess
+    # The series page often carries only a link or two (wall, lazy load, script),
+    # but any chapter's reader page carries the series' whole chapter list. Read it
+    # there before guessing anything: a guessed path lands on a different series.
+    seed = next((h for _l, h in links if re.search(r"/read/[^/]+/ch\d+-\d+", h, re.I)), None)
+    if seed:
+        try:
+            seed_html = get_html(seed, cfg)
+        except FetchError:
+            seed_html = ""
+        best = None
+        for m in re.finditer(r"/read/[^/]+/ch(\d+)-(\d+)/?", seed_html or ""):
+            if float(m.group(1)) == number:
+                best = urljoin(seed, m.group(0))
+                break
+        if best:
+            log.info("chapter %g resolved from the reader chapter list: %s", number, best)
+            return best
+    # Never fall back to a built path like <series>/chapter-N/: on roliascan.com
+    # that path redirects to a different series entirely and the run translates
+    # the wrong manhwa. If the chapter cannot be resolved from a real link, stop.
+    raise FetchError(
+        f"chapter {number:g} is not linked from {series} and could not be found in "
+        "that series' reader chapter list. Send the chapter link itself."
+    )
 
