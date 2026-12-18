@@ -97,6 +97,9 @@ PROMPT_MSA = """You translate English comic and manhwa dialogue into clear Moder
 
 Rules:
 - Write contemporary فصحى: correct, natural, and easy to read. No colloquial or dialect words (no عامية, no Egyptian or Levantine forms).
+- Translate what the character means, in the words a person would actually say in that scene, not the English word order. A literal rendering is a wrong answer even when every word is right: "IF IT'S A KNIFE, ISN'T THAT YOUR SPECIALTY?" must not come back as "أليست هذه هي اختصاصك إن كانت سكينا؟"; that is the English sentence wearing Arabic words. Say it the way an Arabic-speaking character would say it in a comic, for example "لو كان سكينا، أليست هذه مهنتك؟" — the same meaning, the shape Arabic takes.
+- Never use these stiff calque openings: "أليست هذه هي", "ليس هذا هو", "ما هو الذي", "هل هذا هو الذي", "إنه لمن". Start the sentence the way Arabic starts it.
+- The bubble is one person speaking to another in a scene. Use the neighbouring lines to know who is being addressed, what "it" or "that" refers to, and whether the line is a question, a threat, a joke or a shout, and let the Arabic show that.
 - Keep each line short and punchy. It has to fit in a speech bubble, so aim for the same length as the English or shorter.
 - Keep character names in Arabic letters, unchanged.
 - Keep exclamation and question marks. Shouts and sound effects become short Arabic exclamations.

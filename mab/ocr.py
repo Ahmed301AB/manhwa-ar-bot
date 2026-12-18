@@ -36,7 +36,14 @@ CREDITISH = re.compile(
     # the ad strip the scan sits above its pages: "BETTER QUALITY / EXCLUSIVE
     # CONTENT / MORE CHAPTERS / FAST UPDATES" was lettered as if it were
     # dialogue on page 1 of chapter 25.
-    r"|better\s+quality|exclusive\s+content|more\s+chapters|fast\s+updates)",
+    r"|better\s+quality|exclusive\s+content|more\s+chapters|fast\s+updates"
+    # the reader-site banners and scanlator names that were lettered as if they
+    # were dialogue: "Read on our site for more great projects!!", "READ AT
+    # MANHWA-FR TO SUPPORT", "Mangatoons Manhwas Manhuas", "AGRCOMICS.COM",
+    # "Animated Glitched Rune". A site banner is not a line anyone says.
+    r"|read\s+(?:it\s+)?(?:on|at)\s+(?:our|the)\s+(?:site|website|manhwa)"
+    r"|for\s+more\s+(?:great\s+)?(?:projects|chapters|comics)"
+    r"|mangatoons|agrcomics|animated\s+glitched|manhwa\s*-?\s*(?:fr|top|toons)\b)",
     re.I,
 )
 

@@ -194,6 +194,7 @@ class Report:
     skipped_credit: int = 0
     skipped_sfx: int = 0
     skipped_no_bubble: int = 0
+    skipped_fragment: int = 0
     ink_damage: list[str] = field(default_factory=list)
     seconds: float = 0.0
     provider: str = ""
@@ -2071,6 +2072,21 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                     # hole is not.
                     log.info("p%d: wipe kept on the block's own quads, not the bubble "
                              "%s: %r", number, _reg, (blk.text or "")[:40])
+        # Nothing is translated that the OCR did not really read. A wrong word
+        # of Arabic in a bubble is worse than the English the reader can still
+        # read, and the balloon keeps its English here rather than getting a
+        # guess (see _unletterable_reading).
+        _bad = _unletterable_reading(blk.text)
+        if _bad:
+            if ocr.is_credit_or_link(blk.text or ""):
+                rep.skipped_credit += 1
+                log.info("p%d: a credit line, not dialogue, left as drawn: %r",
+                         number, (blk.text or "")[:40])
+            else:
+                rep.skipped_fragment += 1
+                log.warning("p%d: %s, left in english: %r", number, _bad,
+                            (blk.text or "")[:40])
+            continue
         covered = None
         _erased = False
         if orig is not None and cfg.provider != "none" and in_bubble and bubbles:
@@ -4073,6 +4089,68 @@ def _read_score(text: str, words: list) -> float:
     conf = sum(getattr(w, "conf", 0.0) for w in words) / max(1, len(words))
     return (len(long_toks) * 1.0 + len(toks) * 0.25 - len(single) * 0.6
             + min(conf, 100.0) / 200.0)
+
+
+_DANGLING_TAIL = {
+    # Only words that cannot end a sentence. Question words and pronouns are
+    # left out on purpose: "WHERE?" and "IT WAS YOU." are whole lines, and a
+    # gate that refuses them drops real dialogue.
+    "to", "the", "of", "and", "or", "but", "in", "on", "at", "for", "with",
+    "a", "an", "is", "are", "was", "were", "be", "been", "am", "my", "your",
+    "his", "her", "their", "our", "its", "that", "these", "those", "if", "so",
+    "as", "by", "from", "than", "then", "while", "because", "about", "into",
+    "over", "under", "nor", "will", "would", "could", "should", "can", "may",
+    "might", "must", "have", "has", "had", "do", "does", "did", "not",
+}
+
+
+# One word that is a whole line on its own: a question, a greeting, a shout, an
+# imperative. "way" is not on this list and never will be; "where" is, because a
+# balloon that says "WHERE?" is a line and refusing it would drop real dialogue.
+_STANDALONE = {
+    "where", "when", "why", "what", "who", "how", "which", "really", "again",
+    "now", "here", "there", "nothing", "everything", "something", "anyone",
+    "someone", "everyone", "look", "come", "take", "hold", "move", "listen",
+    "thanks", "sorry", "please", "bye", "hello", "master", "teacher", "boss",
+    "mom", "dad", "brother", "sister", "sir", "maam", "girl", "boy", "man",
+    "woman", "kid", "guys", "right", "wrong", "yes", "no", "okay", "fine",
+}
+
+
+def _unletterable_reading(text: str) -> str:
+    """Why this OCR reading must not be translated, or "" when it may be.
+
+    The pipeline translates what the OCR read, so a fragment read becomes a
+    fragment of Arabic in the balloon. That is what a reader sees as "any Arabic
+    at all": "HUH? WHERE?" was read as the single word "way" and the balloon was
+    lettered "طريقة" ("a way"), and a line OCR cut in half came back as
+    "سننتقل إلى" ("we will move to") with the rest of the sentence missing.
+
+    A real one-word line is a shout or an interjection and is on the lists the
+    pipeline already keeps. Anything else with fewer than two word-length tokens
+    is a fragment. So is a line that stops on a function word, because the rest
+    of it was in another block.
+    """
+    t = (text or "").strip()
+    if not t:
+        return "empty reading"
+    toks = re.findall(r"[A-Za-z]{3,}", t)
+    if len(toks) < 2:
+        if len(toks) == 1 and (toks[0].lower() in _INTERJECTIONS
+                               or toks[0].lower() in _SHORT_LINES
+                               or toks[0].lower() in _STANDALONE):
+            return ""
+        return "a fragment, not a line (%d word token%s)" % (
+            len(toks), "" if len(toks) == 1 else "s")
+    words = [w.strip("\u060c,.!?\u061f\u2026\"';:()[]-").lower() for w in t.split()]
+    words = [w for w in words if w]
+    # Only a short line that stops on a function word is a fragment: a long line
+    # whose last word was clipped by the balloon edge still carries its sentence
+    # ("SEMI, BEFORE WE DO AN ENCORE, DO YOU WANT TO" is thirteen words of
+    # dialogue), and refusing it drops a line the reader can use.
+    if len(toks) <= 4 and words and words[-1] in _DANGLING_TAIL:
+        return "a line cut short, it stops on %r" % words[-1]
+    return ""
 
 
 def _residual_ok(text: str, conf: float, from_model: bool = False) -> bool:
