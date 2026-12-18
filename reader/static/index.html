@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#0d0f14">
+<title>قارئ الترجمة</title>
+<style>
+  :root{
+    --bg:#0d0f14; --bar:#141822; --line:#232a38; --ink:#e8ecf4; --dim:#8b95a8;
+    --accent:#3ea6ff; --ok:#39d98a; --warn:#ffb020; --bad:#ff5c5c;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif}
+  body{display:flex;flex-direction:column;overflow:hidden}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+
+  /* ---------- landing ---------- */
+  #landing{flex:1;display:flex;flex-direction:column;justify-content:center;gap:18px;padding:24px}
+  #landing h1{font-size:26px;margin:0 0 4px;font-weight:700}
+  #landing p{margin:0;color:var(--dim);font-size:14px;line-height:1.7}
+  .field{display:flex;flex-direction:column;gap:8px}
+  input[type=url],input[type=text]{
+    width:100%;padding:14px;border-radius:12px;border:1px solid var(--line);
+    background:#11151d;color:var(--ink);font-size:16px;direction:ltr;text-align:left}
+  input::placeholder{color:#5b6478}
+  .btn{background:var(--accent);color:#04121f;font-weight:700;padding:15px;border-radius:12px;
+    text-align:center;font-size:17px;width:100%}
+  .btn.ghost{background:#1b2130;color:var(--ink);font-weight:600}
+  .btn:disabled{opacity:.5}
+  .recent{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+  .recent a{display:block;padding:12px;border:1px solid var(--line);border-radius:10px;
+    color:var(--ink);text-decoration:none;font-size:14px;background:#11151d}
+  .recent a span{display:block;color:var(--dim);font-size:12px;margin-top:3px;direction:ltr;text-align:left;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .err{color:var(--bad);font-size:14px;min-height:20px}
+
+  /* ---------- reader ---------- */
+  #reader{flex:1;display:none;flex-direction:column;min-height:0}
+  #reader.on{display:flex}
+  header{background:var(--bar);border-bottom:1px solid var(--line);padding:8px 12px;
+    display:flex;align-items:center;gap:10px;flex:none}
+  header .t{flex:1;min-width:0}
+  header .t b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  header .t small{color:var(--dim);font-size:11px;direction:rtl}
+  .icon{width:38px;height:38px;border-radius:10px;background:#1b2130;display:flex;
+    align-items:center;justify-content:center;font-size:16px;flex:none}
+  #progress{height:3px;background:#1b2130;flex:none}
+  #progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
+
+  #stage{flex:1;overflow-y:auto;overflow-x:hidden;background:#000;
+    -webkit-overflow-scrolling:touch;position:relative;min-height:0}
+  #stage img{display:block;width:100%;height:auto;background:#000}
+  .card{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:14px;color:var(--dim);font-size:15px;text-align:center;padding:24px}
+  .spinner{width:34px;height:34px;border:3px solid #2a3242;border-top-color:var(--accent);
+    border-radius:50%;animation:spin .9s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .card b{color:var(--ink);font-size:17px}
+  .card .secs{font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim)}
+
+  footer{background:var(--bar);border-top:1px solid var(--line);padding:8px 12px 10px;
+    display:flex;align-items:center;gap:8px;flex:none}
+  footer .mid{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
+  .chip{background:#1b2130;border-radius:9px;padding:7px 10px;font-size:12px;color:var(--dim);
+    font-variant-numeric:tabular-nums}
+  .chip.on{background:#12324a;color:var(--accent)}
+  .big{width:46px;height:46px;border-radius:14px;background:var(--accent);color:#04121f;
+    font-size:19px;display:flex;align-items:center;justify-content:center;flex:none;font-weight:700}
+  .big.paused{background:#28303f;color:var(--ink)}
+  #jump{background:#1b2130;border:1px solid var(--line);border-radius:9px;color:var(--ink);
+    padding:7px 8px;font-size:12px}
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:86px;background:#202838;
+    color:var(--ink);padding:9px 14px;border-radius:10px;font-size:13px;opacity:0;
+    transition:opacity .2s;pointer-events:none;z-index:20}
+  .toast.on{opacity:1}
+</style>
+</head>
+<body>
+
+<section id="landing">
+  <div>
+    <h1>قارئ الترجمة</h1>
+    <p>حط لينك الفصل، وأنا هترجم كل صفحة وأحط العربي على البالونات لوحدي.</p>
+  </div>
+  <div class="field">
+    <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+           placeholder="https://www.mgeko.cc/reader/en/rust-chapter-51-eng-li/">
+    <button class="btn" id="open">افتح الفصل</button>
+    <div class="err" id="err"></div>
+  </div>
+  <div class="recent" id="recent"></div>
+</section>
+
+<section id="reader">
+  <header>
+    <button class="icon" id="back" aria-label="رجوع">‹</button>
+    <div class="t"><b id="title">—</b><small id="sub">—</small></div>
+    <div class="chip" id="count" dir="ltr">0 / 0</div>
+  </header>
+  <div id="progress"><i></i></div>
+  <div id="stage"></div>
+  <footer>
+    <button class="big" id="play" aria-label="تشغيل">▶</button>
+    <div class="mid">
+      <button class="chip" id="prev">السابق</button>
+      <select id="jump"></select>
+      <button class="chip" id="next">التالي</button>
+      <button class="chip on" id="auto">تلقائي</button>
+      <button class="chip" id="speed">عادي</button>
+    </div>
+  </footer>
+</section>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const landing = $('landing'), reader = $('reader'), stage = $('stage');
+  const img = new Image();
+  img.alt = ''; img.decoding = 'async';
+  let chapter = null;          // {id,title,count}
+  let index = 1;
+  let playing = false;         // auto-advance on
+  let auto = true;             // the toggle
+  let speed = 1;               // px per second multiplier
+  const SPEEDS = [{n:'بطيء',v:0.6},{n:'عادي',v:1},{n:'سريع',v:1.8}];
+  const BASE = 240;            // px/s at normal speed
+  const cache = new Map();     // index -> {url, secs, blocks, translated, left}
+  const pending = new Map();
+  let raf = null, last = 0, atEnd = false, loadTimer = null;
+
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.classList.add('on');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2200);
+  }
+
+  // ---------- chapter ----------
+  async function openChapter(url) {
+    $('err').textContent = '';
+    const btn = $('open'); btn.disabled = true; btn.textContent = 'بيفتح…';
+    try {
+      const r = await fetch('/api/chapter?url=' + encodeURIComponent(url));
+      if (!r.ok) throw new Error((await r.text()).slice(0, 200) || ('HTTP ' + r.status));
+      chapter = await r.json();
+      if (!chapter.count) throw new Error('الفصل ده مفيش فيه صفحات');
+      localStorage.setItem('mab.last', url);
+      remember(url, chapter.title, chapter.count);
+      landing.style.display = 'none';
+      reader.classList.add('on');
+      $('title').textContent = chapter.title;
+      $('sub').textContent = chapter.count + ' صفحة';
+      const jump = $('jump');
+      jump.innerHTML = '';
+      for (let i = 1; i <= chapter.count; i++) {
+        const o = document.createElement('option'); o.value = i; o.textContent = 'ص ' + i;
+        jump.appendChild(o);
+      }
+      cache.clear(); pending.clear();
+      index = 1; setPlaying(false);
+      await goTo(1, {autostart: false});
+      if (new URLSearchParams(location.search).get('start') === '1') setPlaying(true);
+    } catch (e) {
+      $('err').textContent = 'مش راضي يفتح الفصل: ' + e.message;
+    } finally {
+      btn.disabled = false; btn.textContent = 'افتح الفصل';
+    }
+  }
+
+  function remember(url, title, count) {
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem('mab.recent') || '[]'); } catch (_) {}
+    list = list.filter(x => x.url !== url);
+    list.unshift({url, title, count, ts: Date.now()});
+    localStorage.setItem('mab.recent', JSON.stringify(list.slice(0, 5)));
+    renderRecent();
+  }
+
+  function renderRecent() {
+    const box = $('recent'); box.innerHTML = '';
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem('mab.recent') || '[]'); } catch (_) {}
+    if (!list.length) return;
+    const h = document.createElement('p');
+    h.style.margin = '10px 0 0'; h.style.fontSize = '12px';
+    h.textContent = 'فصول فتحتها قبل كده';
+    box.appendChild(h);
+    list.forEach(x => {
+      const a = document.createElement('a');
+      a.href = '#'; a.innerHTML = (x.title || 'فصل') + '<span>' + x.url + '</span>';
+      a.onclick = (ev) => { ev.preventDefault(); openChapter(x.url); };
+      box.appendChild(a);
+    });
+  }
+
+  // ---------- pages ----------
+  function ensure(i) {
+    if (i < 1 || !chapter || i > chapter.count) return Promise.resolve(null);
+    if (cache.has(i)) return Promise.resolve(cache.get(i));
+    if (pending.has(i)) return pending.get(i);
+    const p = fetch(`/api/page?c=${chapter.id}&i=${i}`)
+      .then(async (r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const blob = await r.blob();
+        const item = {
+          url: URL.createObjectURL(blob),
+          secs: parseFloat(r.headers.get('X-Page-Seconds') || '0'),
+          blocks: parseInt(r.headers.get('X-Page-Blocks') || '0', 10),
+          translated: parseInt(r.headers.get('X-Page-Translated') || '0', 10),
+          left: parseInt(r.headers.get('X-Page-Left') || '0', 10),
+        };
+        cache.set(i, item); pending.delete(i);
+        return item;
+      })
+      .catch((e) => { pending.delete(i); throw e; });
+    pending.set(i, p);
+    return p;
+  }
+
+  function prefetch(from) {
+    if (!chapter) return;
+    [from + 1, from + 2].forEach((i) => {
+      if (i >= 1 && i <= chapter.count && !cache.has(i)) ensure(i).catch(() => {});
+    });
+  }
+
+  function showLoading(i, secs) {
+    stage.innerHTML = '';
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `<div class="spinner"></div><b>بيترجم صفحة ${i}</b>
+      <div class="secs">${secs ? secs + ' ث' : '…'}</div>`;
+    stage.appendChild(card);
+    const t0 = Date.now();
+    clearInterval(loadTimer);
+    loadTimer = setInterval(() => {
+      const s = card.querySelector('.secs');
+      if (s) s.textContent = ((Date.now() - t0) / 1000).toFixed(1) + ' ث';
+    }, 200);
+  }
+
+  function showError(i, msg) {
+    stage.innerHTML = '';
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `<b style="color:var(--bad)">صفحة ${i} مش راضية</b>
+      <div>${msg}</div>`;
+    const b = document.createElement('button');
+    b.className = 'btn ghost'; b.style.maxWidth = '220px'; b.textContent = 'جرّب تاني';
+    b.onclick = () => goTo(i, {force: true});
+    card.appendChild(b);
+    stage.appendChild(card);
+    if (playing && chapter) {
+      setTimeout(() => { if (index === i) goTo(i + 1); }, 5000);
+    }
+  }
+
+  async function goTo(i, opts = {}) {
+    if (!chapter) return;
+    i = Math.max(1, Math.min(chapter.count, i));
+    index = i;
+    $('jump').value = i;
+    $('count').textContent = i + ' / ' + chapter.count;
+    $('progress').firstElementChild.style.width = (100 * (i - 1) / chapter.count) + '%';
+    stopScroll();
+    if (opts.force) { cache.delete(i); }
+    const hit = cache.get(i);
+    if (!hit) showLoading(i);
+    else { render(hit); prefetch(i); }
+    try {
+      const item = await ensure(i);
+      if (index !== i) return;               // the reader moved on meanwhile
+      clearInterval(loadTimer);
+      render(item);
+      prefetch(i);
+    } catch (e) {
+      if (index !== i) return;
+      clearInterval(loadTimer);
+      showError(i, e.message);
+    }
+  }
+
+  function render(item) {
+    stage.innerHTML = '';
+    img.src = item.url;
+    stage.appendChild(img);
+    stage.scrollTop = 0;
+    atEnd = false;
+    $('sub').textContent = `${item.secs ? item.secs + ' ث للصفحة' : ''}` +
+      (item.blocks ? ` · ${item.translated}/${item.blocks} بالونة` : '');
+    if (playing) startScroll();
+  }
+
+  // ---------- auto-scroll ----------
+  function startScroll() {
+    stopScroll();
+    last = performance.now();
+    const step = (now) => {
+      const dt = Math.min(0.05, (now - last) / 1000); last = now;
+      if (playing && !atEnd) {
+        stage.scrollTop += BASE * SPEEDS[speed].v * dt;
+        const max = stage.scrollHeight - stage.clientHeight;
+        if (stage.scrollTop >= max - 1) {
+          atEnd = true;
+          if (auto) setTimeout(() => { if (playing && atEnd) goTo(index + 1); }, 900);
+        }
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+
+  function stopScroll() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = null;
+  }
+
+  function setPlaying(on) {
+    playing = on;
+    const b = $('play');
+    b.textContent = on ? '❚❚' : '▶';
+    b.classList.toggle('paused', !on);
+    if (on) {
+      if (stage.querySelector('img')) { atEnd = false; startScroll(); }
+    } else stopScroll();
+  }
+
+  // ---------- controls ----------
+  $('open').onclick = () => {
+    const v = $('url').value.trim();
+    if (!v) { $('err').textContent = 'اكتب لينك الفصل الأول'; return; }
+    openChapter(v);
+  };
+  $('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('open').click(); });
+  $('back').onclick = () => {
+    setPlaying(false); reader.classList.remove('on'); landing.style.display = 'flex';
+  };
+  $('play').onclick = () => {
+    if (!chapter) return;
+    if (!playing) { setPlaying(true); toast(auto ? 'بيتقدّم لوحده' : 'شغّال، هيفضل على الصفحة'); }
+    else setPlaying(false);
+  };
+  $('next').onclick = () => goTo(index + 1);
+  $('prev').onclick = () => goTo(index - 1);
+  $('jump').onchange = (e) => goTo(parseInt(e.target.value, 10));
+  $('auto').onclick = () => {
+    auto = !auto;
+    $('auto').classList.toggle('on', auto);
+    toast(auto ? 'تقدّم تلقائي: شغّال' : 'تقدّم تلقائي: وقف');
+  };
+  $('speed').onclick = () => {
+    speed = (speed + 1) % SPEEDS.length;
+    $('speed').textContent = SPEEDS[speed].n;
+  };
+  stage.addEventListener('click', () => { if (playing) { setPlaying(false); toast('وقفت'); } else setPlaying(true); });
+
+  // ---------- boot ----------
+  renderRecent();
+  const lastUrl = localStorage.getItem('mab.last');
+  if (lastUrl) $('url').value = lastUrl;
+  // A link that carries the chapter opens it straight away, so the reader can
+  // be handed to someone as one URL instead of a paste.
+  const fromLink = new URLSearchParams(location.search).get('url');
+  if (fromLink) { $('url').value = fromLink; openChapter(fromLink); }
+})();
+</script>
+</body>
+</html>

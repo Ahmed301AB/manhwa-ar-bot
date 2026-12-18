@@ -1041,8 +1041,20 @@ class Translator:
                         # quarter of an hour and spend the budget on the models
                         # that still answer. A burst refusal is a short wait.
                         if daily:
-                            # the day's allowance is gone: retire the pool now
-                            raise PoolSpent(model, raw or "daily quota spent")
+                            # The day's allowance belongs to the model, not to the
+                            # pool: a free key carries a separate daily allowance
+                            # per model. Retiring the whole pool on the first spent
+                            # model is what shipped chapter 51 with English
+                            # balloons while gemini-3.5-flash-lite still answered.
+                            # Bench this model and walk to the next one; the pool
+                            # is only spent when no model is left live.
+                            dead = getattr(self, "_dead_models", None)
+                            if dead is None:
+                                dead = self._dead_models = set()
+                            dead.add(self._ckey(model))
+                            last = f"{model} is out of its daily allocation"
+                            log.warning("gemini %s: daily allowance spent, next model", model)
+                            break
                         cool = min(max(delay, 20), 75)
                         log.warning(
                             "gemini %s 429 (%s, asks for %ss, cooling %ss): %s",
