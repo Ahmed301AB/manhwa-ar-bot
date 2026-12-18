@@ -421,7 +421,18 @@ def _surviving_art(img, win, dark: int = 200, inset: int = 3):
         return None
     inner = ndimage.binary_erosion(m[my0 - oy:my1 - oy, mx0 - ox:mx1 - ox],
                                    iterations=max(1, inset))
-    full[my0:my1, mx0:mx1] = (arr[my0:my1, mx0:mx1] < dark) & inner
+    # Which way round the art is depends on the balloon's ground. On paper, art
+    # is darker than the fill. On a balloon filled with a dark colour (chapter 44
+    # of Blade of Retribution: dark blue, white lettering) the fill IS the
+    # ground, and "darker than 200" makes the whole balloon art, so the Arabic
+    # was refused with "49.8% of the arabic would sit on surviving art". On a
+    # dark ground the art is what is brighter than the fill.
+    _paper = float(np.median(arr[my0:my1, mx0:mx1][inner])) if inner.any() else 255.0
+    if _paper < 110.0:
+        _art = (arr[my0:my1, mx0:mx1] > _paper + 60.0) & inner
+    else:
+        _art = (arr[my0:my1, mx0:mx1] < dark) & inner
+    full[my0:my1, mx0:mx1] = _art
     if not full.any():
         return None
     return full

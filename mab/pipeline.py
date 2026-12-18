@@ -1711,6 +1711,16 @@ def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
                         _lo = _c0.min(axis=2)
                         _hi = _c0.max(axis=2)
                         _pa = float(((_lo > 175) & ((_hi - _lo) <= 18)).mean())
+                        # A balloon filled with a colour is lettering ground too:
+                        # white lettering on a flat dark-blue fill is 0% "paper"
+                        # by the test above and was dropped as artwork. Flat, not
+                        # white, is what makes it ground, and the art around a
+                        # balloon is textured.
+                        _g2 = _c0.mean(axis=2).astype(np.float32)
+                        _m2 = ndimage.uniform_filter(_g2, size=5)
+                        _v2 = ndimage.uniform_filter(_g2 * _g2, size=5) - _m2 * _m2
+                        _flat = float((_v2 < 60.0).mean())
+                        _pa = max(_pa, _flat)
                     _sig = 0
                     _inb = bool(bubbles and _inside_bubble(orig, b.box, bubbles))
                     if not _inb:
@@ -3674,7 +3684,17 @@ def _bubble_regions(img) -> list:
 
     a = np.asarray(img.convert("L")).astype(np.int16)
     H, W = a.shape
-    light = ndimage.binary_dilation(a > 200, iterations=4)
+    # A balloon is not always white. A filled one drawn in a flat colour with
+    # white lettering on it (chapter 44 of Blade of Retribution: dark blue with
+    # white lettering) is far darker than 200, so it was not a region here at
+    # all, its block was "not in a bubble", and the line stayed in English.
+    # Flat, compact and outlined is what makes a balloon interior, not whiteness:
+    # the art behind a balloon is textured, and the ring test below still wants a
+    # dark outline around whatever is found.
+    _f = a.astype(np.float32)
+    _m = ndimage.uniform_filter(_f, size=9)
+    _v = ndimage.uniform_filter(_f * _f, size=9) - _m * _m
+    light = ndimage.binary_dilation((a > 200) | ((a > 60) & (_v < 60.0)), iterations=4)
     lab, n = ndimage.label(light)
     if n == 0:
         return []
@@ -3792,7 +3812,19 @@ def _inside_bubble(orig, box, regions, inset: int = 4) -> bool:
     x0, y0, x1, y1 = box
     px0, py0 = max(0, x0 - 4), max(0, y0 - 4)
     px1, py1 = min(W, x1 + 4), min(H, y1 + 4)
-    light = float((a[py0:py1, px0:px1] > 232).mean())
+    _sub = a[py0:py1, px0:px1]
+    light = float((_sub > 232).mean())
+    # White is not the only lettering ground. A balloon filled with a flat colour
+    # and lettered in white (chapter 44 of Blade of Retribution: dark blue, white
+    # lettering) has almost nothing above 232 in it, so every line in it counted
+    # as "not in a bubble" and stayed in English. A flat fill under the lettering
+    # is ground, whatever its colour.
+    if light < 0.35 and _sub.size:
+        _f = _sub.astype(np.float32)
+        _m = ndimage.uniform_filter(_f, size=5)
+        _v = ndimage.uniform_filter(_f * _f, size=5) - _m * _m
+        if float((_v < 60.0).mean()) >= 0.5:
+            light = 1.0
     for (bx0, by0, bx1, by1) in regions:
         if (x0 >= bx0 + inset and y0 >= by0 + inset
                 and x1 <= bx1 - inset and y1 <= by1 - inset):

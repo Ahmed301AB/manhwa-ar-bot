@@ -190,7 +190,18 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     arr = np.asarray(small).astype(np.int16)
     gray = arr.mean(axis=2)
     sat = arr.max(axis=2) - arr.min(axis=2)
-    light = (gray > LIGHT) & (sat < MAX_SAT)
+    # A speech balloon is not always white. A filled one, drawn in a flat colour
+    # with white lettering on it (chapter 44 of Blade of Retribution: dark blue,
+    # white lettering), failed both tests here: the fill is too saturated and too
+    # dark to be "light", so no bubble was found, the block was taken for a sound
+    # effect and left in English. Flat is the real property: a balloon interior is
+    # one even colour bounded by its outline, whatever the colour, and the art
+    # behind a balloon is textured.
+    _g = gray.astype(np.float32)
+    _mean = ndimage.uniform_filter(_g, size=7)
+    _var = ndimage.uniform_filter(_g * _g, size=7) - _mean * _mean
+    light = (((gray > LIGHT) & (sat < MAX_SAT))
+             | ((gray > 60) & (sat >= 30) & (_var < 60.0)))
 
     blk = (
         int((x0 - win[0]) / scale),
