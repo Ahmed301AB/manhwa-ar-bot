@@ -443,8 +443,12 @@ def reject_reason(src: str, dst: str) -> str:
     ar = len(_ARABIC_CH.findall(dst))
     if ar == 0:
         return "no arabic at all"
-    if looks_transliterated(dst):
-        return "transliteration, not arabic prose"
+    # The transliteration rule is not applied. It fired on correct Arabic that
+    # happens to carry no function word - "مجنون...! رمى طائرة هليكوبتر بيديه"
+    # was refused - and every refusal costs a second request and leaves the line
+    # in English. The checks that follow still catch a line that is mostly Latin
+    # or has no Arabic at all, which is what a transliteration actually looks
+    # like when it comes back from these models.
     sw = len(src.split())
     dw = len(dst.split())
     # a line that is mostly Latin is the model handing the English back

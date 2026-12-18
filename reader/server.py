@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The reader: one webtoon chapter, translated a page at a time, for a phone.
+"""The reader: a whole webtoon chapter, translated page by page, for a phone.
 
-The chapter pipeline in ``mab/`` letters a whole chapter into a PDF. This serves
-the same work one page at a time, because a reader on a phone wants the page it
-is looking at now, not the chapter in four minutes.
+The chapter pipeline in ``mab/`` letters a chapter into a PDF in one batch. This
+serves the same work as a web reader, and it walks the chapter the same way: it
+letters every page first, showing how far along it is, and only then hands over
+a finished chapter that scrolls with no waiting.
 
 It reuses the pipeline rather than copying it:
 
@@ -20,8 +21,9 @@ Run it:
 
 Environment:
     READER_CACHE   where translated pages are cached (default /data/mab-reader)
+    READER_WORKERS pages lettered at once (default 2)
     PAGE_FAST      defaults to 1 here; the reader is a latency product
-    GEMINI_API_KEY / TRANSLATE_*   the same translation config the pipeline uses
+    GEMINI_API_KEY / GROQ_API_KEY / TRANSLATE_*   the pipeline's own config
 """
 from __future__ import annotations
 
@@ -79,6 +81,11 @@ _render_slots = threading.Semaphore(int(os.environ.get("READER_WORKERS", "2")))
 # read is a minute of nothing. A reader that spins forever reads as broken.
 _fetch_pool = cf.ThreadPoolExecutor(max_workers=4)
 CHAPTER_TIMEOUT = float(os.environ.get("READER_CHAPTER_TIMEOUT", "25"))
+
+# One background walk per chapter: the whole chapter is lettered up front, so
+# the reader never waits page by page.
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
 
 
 def _bounded(fn, seconds: float, what: str):
@@ -160,7 +167,7 @@ def get_chapter(url: str) -> dict:
 
 
 def _page_key(chapter: dict, index: int) -> str:
-    raw = f"{chapter['images'][index - 1]}|{CACHE_VERSION}|{CFG.provider}|{CFG.style if hasattr(CFG, 'style') else ''}"
+    raw = f"{chapter['images'][index - 1]}|{CACHE_VERSION}|{CFG.provider}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -168,10 +175,7 @@ def _download(chapter: dict, index: int):
     return pages.download_one(chapter["images"][index - 1], CFG, chapter["url"])
 
 
-def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
-    """Letter one page and return the JPEG on disk plus what it cost."""
-    if not 1 <= index <= len(chapter["images"]):
-        raise HTTPException(404, "no such page")
+def _cached(chapter: dict, index: int):
     key = _page_key(chapter, index)
     out = PAGES_DIR / f"{key}.jpg"
     meta_path = PAGES_DIR / f"{key}.json"
@@ -179,7 +183,20 @@ def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
         try:
             return out, json.loads(meta_path.read_text("utf-8"))
         except Exception:  # noqa: BLE001
-            pass
+            return None
+    return None
+
+
+def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
+    """Letter one page and return the JPEG on disk plus what it cost."""
+    if not 1 <= index <= len(chapter["images"]):
+        raise HTTPException(404, "no such page")
+    hit = _cached(chapter, index)
+    if hit:
+        return hit
+    key = _page_key(chapter, index)
+    out = PAGES_DIR / f"{key}.jpg"
+    meta_path = PAGES_DIR / f"{key}.json"
     # One render per page even when the phone asks twice (a prefetch and a
     # display): the second caller waits for the first instead of drawing again.
     with _inflight_lock:
@@ -189,9 +206,10 @@ def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
             event = threading.Event()
             _inflight[key] = event
     if not owner:
-        event.wait(timeout=180)
-        if out.exists() and meta_path.exists():
-            return out, json.loads(meta_path.read_text("utf-8"))
+        event.wait(timeout=240)
+        hit = _cached(chapter, index)
+        if hit:
+            return hit
         raise HTTPException(504, "that page is still being drawn")
     try:
         started = time.time()
@@ -202,9 +220,11 @@ def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
         # its "already drawn here" bookkeeping on the page number alone, and a
         # server letters pages out of order and more than once.
         number = int(chapter.get("seq", 1)) * 1000 + index
+        calls_before = (getattr(TRANSLATOR, "calls", None) or {}).get("total", 0)
         with _render_slots:
             pieces = pipeline._render_page(img, CFG, TRANSLATOR, rep, number,
                                            None, False, stats)
+        calls_made = (getattr(TRANSLATOR, "calls", None) or {}).get("total", 0) - calls_before
         page_img = pieces[0]
         buf = io.BytesIO()
         page_img.convert("RGB").save(buf, "JPEG", quality=88, optimize=False)
@@ -222,6 +242,7 @@ def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
             "blocks": rep.blocks,
             "translated": rep.translated,
             "left_english": len(rep.leftover_english),
+            "requests": calls_made,
             "size": list(page_img.size),
         }
         meta_path.write_text(json.dumps(meta, ensure_ascii=False), "utf-8")
@@ -233,6 +254,118 @@ def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
         event.set()
 
 
+# --------------------------------------------------------------- the walk
+def _job_view(cid: str) -> dict:
+    with _jobs_lock:
+        job = _jobs.get(cid)
+    if job is None:
+        return {}
+    done = sorted(job["done"])
+    total = job["total"]
+    seconds = [job["seconds"][i] for i in done if i in job["seconds"]]
+    spent = round(sum(seconds), 1)
+    avg = round(spent / len(seconds), 1) if seconds else 0.0
+    remaining = total - len(done)
+    return {
+        "state": job["state"],
+        "total": total,
+        "done": len(done),
+        "ready": done,
+        "seconds": spent,
+        "average": avg,
+        "eta": round(avg * remaining, 0) if avg and remaining else 0,
+        "error": job.get("error", ""),
+        "started": job["started"],
+    }
+
+
+def _render_niced(chapter: dict, index: int):
+    """Letter a page at a lower CPU priority than the web server.
+
+    On Linux the nice value is per thread, so a walk thread can yield to the
+    request threads: without this, two pages of tesseract and drawing on four
+    shared cores starved the server and the progress counter froze while it was
+    the one thing the reader was watching.
+    """
+    try:
+        os.nice(int(os.environ.get("READER_NICE", "10")))
+    except Exception:  # noqa: BLE001 - a priority we cannot set is not an error
+        pass
+    return render_page(chapter, index)
+
+
+def _run_job(cid: str, chapter: dict, todo: list[int]) -> None:
+    """Letter the pages this chapter still needs, oldest first."""
+    workers = max(1, int(os.environ.get("READER_WORKERS", "2")))
+    try:
+        with cf.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="walk") as pool:
+            futures = {pool.submit(_render_niced, chapter, i): i for i in todo}
+            for fut in cf.as_completed(futures):
+                i = futures[fut]
+                try:
+                    _path, meta = fut.result()
+                except Exception as exc:  # noqa: BLE001 - one page never stops a chapter
+                    log.warning("page %d failed: %s", i, exc)
+                    with _jobs_lock:
+                        job = _jobs.get(cid)
+                        if job is not None:
+                            job["failed"] = job.get("failed", 0) + 1
+                    continue
+                with _jobs_lock:
+                    job = _jobs.get(cid)
+                    if job is not None:
+                        job["done"].add(i)
+                        job["seconds"][i] = float(meta.get("seconds") or 0.0)
+        with _jobs_lock:
+            job = _jobs.get(cid)
+            if job is not None:
+                job["state"] = "done"
+                job["finished"] = time.time()
+        view = _job_view(cid)
+        log.info("chapter %s walked: %s pages, %ss total, %ss a page",
+                 cid, view.get("done"), view.get("seconds"), view.get("average"))
+    except Exception as exc:  # noqa: BLE001
+        log.exception("chapter %s walk failed", cid)
+        with _jobs_lock:
+            job = _jobs.get(cid)
+            if job is not None:
+                job["state"] = "error"
+                job["error"] = str(exc)[:200]
+
+
+def start_job(chapter: dict) -> dict:
+    """Start (or resume) lettering this chapter; cached pages are already done."""
+    cid = chapter["id"]
+    total = len(chapter["images"])
+    ready = [i for i in range(1, total + 1) if _cached(chapter, i)]
+    with _jobs_lock:
+        job = _jobs.get(cid)
+        if job is not None and job["state"] == "running":
+            return _job_view(cid)
+        seconds = {}
+        if job is not None:
+            seconds = dict(job.get("seconds") or {})
+        job = {
+            "state": "running",
+            "total": total,
+            "done": set(ready),
+            "seconds": seconds,
+            "started": time.time(),
+            "error": "",
+        }
+        _jobs[cid] = job
+    todo = [i for i in range(1, total + 1) if i not in set(ready)]
+    if todo:
+        threading.Thread(target=_run_job, args=(cid, chapter, todo), daemon=True).start()
+    else:
+        with _jobs_lock:
+            _jobs[cid]["state"] = "done"
+    log.info("chapter %s: %d of %d pages already lettered, %d to go",
+             cid, len(ready), total, len(todo))
+    return _job_view(cid)
+
+
+# ------------------------------------------------------------------ routes
 @app.get("/api/health")
 def health():
     problems = CFG.check()
@@ -242,36 +375,83 @@ def health():
         "chain": getattr(CFG, "chain", []),
         "problems": problems,
         "pages_cached": len(list(PAGES_DIR.glob("*.jpg"))),
+        "calls": getattr(TRANSLATOR, "calls", None),
     }
+
+
+@app.post("/api/calls/reset")
+def api_calls_reset():
+    """Zero the pipeline's own count of model requests, so a page can be measured."""
+    TRANSLATOR.calls = {"total": 0, "ok": 0, "by_model": {}}
+    return {"calls": TRANSLATOR.calls}
 
 
 @app.get("/api/chapter")
 def api_chapter(url: str = Query(..., min_length=1)):
     chapter = get_chapter(url)
+    ready = [i for i in range(1, len(chapter["images"]) + 1) if _cached(chapter, i)]
     return {
         "id": chapter["id"],
         "title": chapter["title"],
         "count": len(chapter["images"]),
-        "pages": [{"i": i + 1, "w": None} for i in range(len(chapter["images"]))],
+        "ready": len(ready),
     }
+
+
+@app.post("/api/start")
+def api_start(c: str = Query(..., min_length=1)):
+    chapter = _chapter_by_id(c)
+    return start_job(chapter)
+
+
+@app.get("/api/progress")
+def api_progress(c: str = Query(..., min_length=1)):
+    chapter = _chapter_by_id(c)
+    view = _job_view(c)
+    if not view:
+        # a chapter nobody started: report what the cache already holds
+        ready = [i for i in range(1, len(chapter["images"]) + 1) if _cached(chapter, i)]
+        view = {"state": "idle", "total": len(chapter["images"]), "done": len(ready),
+                "ready": ready, "seconds": 0, "average": 0, "eta": 0, "error": ""}
+    return view
+
+
+def _chapter_by_id(cid: str) -> dict:
+    with _chapters_lock:
+        for ch in _chapters.values():
+            if ch["id"] == cid:
+                return ch
+    disk = CHAP_DIR / f"{cid}.json"
+    if not disk.exists():
+        raise HTTPException(404, "unknown chapter")
+    chapter = json.loads(disk.read_text("utf-8"))
+    with _chapters_lock:
+        _chapters[cid] = chapter
+    return chapter
+
+
+PLACEHOLDER = None
+
+
+def _placeholder() -> bytes:
+    """A grey card that says the page is still coming, drawn once."""
+    global PLACEHOLDER
+    if PLACEHOLDER is None:
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (690, 900), (13, 15, 20))
+        d = ImageDraw.Draw(img)
+        d.rectangle([40, 40, 650, 860], outline=(35, 42, 56), width=3)
+        d.text((300, 440), "...", fill=(139, 149, 168))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=80)
+        PLACEHOLDER = buf.getvalue()
+    return PLACEHOLDER
 
 
 @app.get("/api/page")
 def api_page(c: str = Query(..., min_length=1), i: int = Query(..., ge=1),
              raw: int = 0):
-    chapter = None
-    with _chapters_lock:
-        for ch in _chapters.values():
-            if ch["id"] == c:
-                chapter = ch
-                break
-    if chapter is None:
-        disk = CHAP_DIR / f"{c}.json"
-        if not disk.exists():
-            raise HTTPException(404, "unknown chapter")
-        chapter = json.loads(disk.read_text("utf-8"))
-        with _chapters_lock:
-            _chapters[c] = chapter
+    chapter = _chapter_by_id(c)
     if not 1 <= i <= len(chapter["images"]):
         raise HTTPException(404, "no such page")
     if raw:
@@ -280,7 +460,19 @@ def api_page(c: str = Query(..., min_length=1), i: int = Query(..., ge=1),
         img.convert("RGB").save(buf, "JPEG", quality=85)
         return Response(buf.getvalue(), media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=86400"})
-    path, meta = render_page(chapter, i)
+    hit = _cached(chapter, i)
+    if hit is None:
+        # Not lettered yet: keep the walk going and hand back a placeholder the
+        # reader replaces on its next poll. Rendering here would hold a request
+        # thread for a minute per page.
+        with _jobs_lock:
+            running = (_jobs.get(chapter["id"]) or {}).get("state") == "running"
+        if not running:
+            threading.Thread(target=start_job, args=(chapter,), daemon=True).start()
+        return Response(_placeholder(), media_type="image/jpeg",
+                        status_code=202,
+                        headers={"Cache-Control": "no-store", "X-Page-Ready": "0"})
+    path, meta = hit
     return FileResponse(
         path, media_type="image/jpeg",
         headers={

@@ -15,28 +15,45 @@
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif}
   body{display:flex;flex-direction:column;overflow:hidden}
   button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  [hidden]{display:none !important}
 
   /* ---------- landing ---------- */
   #landing{flex:1;display:flex;flex-direction:column;justify-content:center;gap:18px;padding:24px}
   #landing h1{font-size:26px;margin:0 0 4px;font-weight:700}
   #landing p{margin:0;color:var(--dim);font-size:14px;line-height:1.7}
   .field{display:flex;flex-direction:column;gap:8px}
-  input[type=url],input[type=text]{
+  input[type=text]{
     width:100%;padding:14px;border-radius:12px;border:1px solid var(--line);
     background:#11151d;color:var(--ink);font-size:16px;direction:ltr;text-align:left}
   input::placeholder{color:#5b6478}
   .btn{background:var(--accent);color:#04121f;font-weight:700;padding:15px;border-radius:12px;
     text-align:center;font-size:17px;width:100%}
   .btn.ghost{background:#1b2130;color:var(--ink);font-weight:600}
-  .btn:disabled{opacity:.5}
+  .btn:disabled{opacity:.45}
   .recent{display:flex;flex-direction:column;gap:8px;margin-top:8px}
   .recent a{display:block;padding:12px;border:1px solid var(--line);border-radius:10px;
     color:var(--ink);text-decoration:none;font-size:14px;background:#11151d}
-  .recent a span{display:block;color:var(--dim);font-size:12px;margin-top:3px;direction:ltr;text-align:left;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .err{color:var(--bad);font-size:14px;min-height:20px}
+  .recent a span{display:block;color:var(--dim);font-size:12px;margin-top:3px;direction:ltr;
+    text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .err{color:var(--bad);font-size:14px;min-height:20px;line-height:1.5}
 
-  /* ---------- reader ---------- */
+  /* ---------- translating ---------- */
+  #working{flex:1;display:none;flex-direction:column;justify-content:center;gap:22px;padding:28px}
+  #working.on{display:flex}
+  #working .top{display:flex;align-items:center;gap:10px}
+  #working .top b{font-size:15px;font-weight:600;flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .big-count{font-size:44px;font-weight:800;font-variant-numeric:tabular-nums;direction:ltr;
+    text-align:center;letter-spacing:-1px}
+  .big-count small{font-size:20px;color:var(--dim);font-weight:600}
+  .bar{height:8px;border-radius:6px;background:#1b2130;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3ea6ff,#39d98a);
+    transition:width .4s}
+  .stats{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;
+    font-variant-numeric:tabular-nums}
+  .note{color:var(--dim);font-size:13px;text-align:center;line-height:1.6}
+
+  /* ---------- reading ---------- */
   #reader{flex:1;display:none;flex-direction:column;min-height:0}
   #reader.on{display:flex}
   header{background:var(--bar);border-bottom:1px solid var(--line);padding:8px 12px;
@@ -44,29 +61,21 @@
   header .t{flex:1;min-width:0}
   header .t b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;
     text-overflow:ellipsis}
-  header .t small{color:var(--dim);font-size:11px;direction:rtl}
+  header .t small{color:var(--dim);font-size:11px}
   .icon{width:38px;height:38px;border-radius:10px;background:#1b2130;display:flex;
     align-items:center;justify-content:center;font-size:16px;flex:none}
+  .chip{background:#1b2130;border-radius:9px;padding:7px 10px;font-size:12px;color:var(--dim);
+    font-variant-numeric:tabular-nums;direction:ltr}
+  .chip.on{background:#12324a;color:var(--accent)}
   #progress{height:3px;background:#1b2130;flex:none}
-  #progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
-
-  #stage{flex:1;overflow-y:auto;overflow-x:hidden;background:#000;
-    -webkit-overflow-scrolling:touch;position:relative;min-height:0}
+  #progress i{display:block;height:100%;width:0;background:var(--accent)}
+  #stage{flex:1;overflow-y:auto;overflow-x:hidden;background:#000;min-height:0;
+    -webkit-overflow-scrolling:touch}
   #stage img{display:block;width:100%;height:auto;background:#000}
-  .card{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
-    justify-content:center;gap:14px;color:var(--dim);font-size:15px;text-align:center;padding:24px}
-  .spinner{width:34px;height:34px;border:3px solid #2a3242;border-top-color:var(--accent);
-    border-radius:50%;animation:spin .9s linear infinite}
-  @keyframes spin{to{transform:rotate(360deg)}}
-  .card b{color:var(--ink);font-size:17px}
-  .card .secs{font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim)}
-
+  #stage .gap{padding:40px 16px;text-align:center;color:var(--dim);font-size:13px}
   footer{background:var(--bar);border-top:1px solid var(--line);padding:8px 12px 10px;
     display:flex;align-items:center;gap:8px;flex:none}
   footer .mid{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
-  .chip{background:#1b2130;border-radius:9px;padding:7px 10px;font-size:12px;color:var(--dim);
-    font-variant-numeric:tabular-nums}
-  .chip.on{background:#12324a;color:var(--accent)}
   .big{width:46px;height:46px;border-radius:14px;background:var(--accent);color:#04121f;
     font-size:19px;display:flex;align-items:center;justify-content:center;flex:none;font-weight:700}
   .big.paused{background:#28303f;color:var(--ink)}
@@ -83,15 +92,27 @@
 <section id="landing">
   <div>
     <h1>قارئ الترجمة</h1>
-    <p>حط لينك الفصل، وأنا هترجم كل صفحة وأحط العربي على البالونات لوحدي.</p>
+    <p>حط لينك الفصل، وأنا هترجم الفصل كله الأول، وبعدين تقراه ورا بعضه من غير انتظار.</p>
   </div>
   <div class="field">
     <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
-           placeholder="https://www.mgeko.cc/reader/en/rust-chapter-51-eng-li/">
+           placeholder="https://roliascan.com/read/blade-of-retribution/ch1-6402/">
     <button class="btn" id="open">افتح الفصل</button>
     <div class="err" id="err"></div>
   </div>
   <div class="recent" id="recent"></div>
+</section>
+
+<section id="working">
+  <div class="top">
+    <button class="icon" id="wback" aria-label="رجوع">‹</button>
+    <b id="wtitle">—</b>
+  </div>
+  <div class="big-count"><span id="wdone">0</span> <small>/ <span id="wtotal">0</span></small></div>
+  <div class="bar"><i id="wbar"></i></div>
+  <div class="stats"><span id="wstate">بيترجم…</span><span id="wtime"></span></div>
+  <div class="note" id="wnote">الصفحات الجاهزة تقدر تقراها من دلوقتي، والفصل بيكمل لوحده.</div>
+  <button class="btn ghost" id="readnow" disabled>اقرأ اللي خلص</button>
 </section>
 
 <section id="reader">
@@ -105,11 +126,10 @@
   <footer>
     <button class="big" id="play" aria-label="تشغيل">▶</button>
     <div class="mid">
-      <button class="chip" id="prev">السابق</button>
       <select id="jump"></select>
-      <button class="chip" id="next">التالي</button>
       <button class="chip on" id="auto">تلقائي</button>
       <button class="chip" id="speed">عادي</button>
+      <button class="chip" id="top">الأول</button>
     </div>
   </footer>
 </section>
@@ -119,23 +139,27 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const landing = $('landing'), reader = $('reader'), stage = $('stage');
-  const img = new Image();
-  img.alt = ''; img.decoding = 'async';
-  let chapter = null;          // {id,title,count}
-  let index = 1;
-  let playing = false;         // auto-advance on
-  let auto = true;             // the toggle
-  let speed = 1;               // px per second multiplier
+  const landing = $('landing'), working = $('working'), reader = $('reader'), stage = $('stage');
   const SPEEDS = [{n:'بطيء',v:0.6},{n:'عادي',v:1},{n:'سريع',v:1.8}];
   const BASE = 240;            // px/s at normal speed
-  const cache = new Map();     // index -> {url, secs, blocks, translated, left}
-  const pending = new Map();
-  let raf = null, last = 0, atEnd = false, loadTimer = null;
+
+  let chapter = null;          // {id,title,count}
+  let total = 0;
+  let playing = false, auto = true, speed = 1;
+  let raf = null, last = 0, atEnd = false;
+  let poll = null, jobState = 'idle', doneCount = 0;
+  let images = [];             // <img> per page, in order
 
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.classList.add('on');
     clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2200);
+  }
+
+  function show(section) {
+    [landing, working, reader].forEach(s => {
+      s.classList.toggle('on', s === section);
+      if (s === landing) s.style.display = (s === section) ? 'flex' : 'none';
+    });
   }
 
   // ---------- chapter ----------
@@ -148,37 +172,24 @@
       const r = await fetch('/api/chapter?url=' + encodeURIComponent(url), {signal: ctl.signal});
       if (!r.ok) {
         let msg = 'HTTP ' + r.status;
-        try {
-          const body = await r.json();
-          if (body && body.detail) msg = body.detail;
-        } catch (_) { /* not json */ }
+        try { const b = await r.json(); if (b && b.detail) msg = b.detail; } catch (_) {}
         throw new Error(msg);
       }
       chapter = await r.json();
       if (!chapter.count) throw new Error('الفصل ده مفيش فيه صفحات');
       localStorage.setItem('mab.last', url);
       remember(url, chapter.title, chapter.count);
-      landing.style.display = 'none';
-      reader.classList.add('on');
-      $('title').textContent = chapter.title;
-      $('sub').textContent = chapter.count + ' صفحة';
-      const jump = $('jump');
-      jump.innerHTML = '';
-      for (let i = 1; i <= chapter.count; i++) {
-        const o = document.createElement('option'); o.value = i; o.textContent = 'ص ' + i;
-        jump.appendChild(o);
-      }
-      cache.clear(); pending.clear();
-      index = 1; setPlaying(false);
-      await goTo(1, {autostart: false});
-      if (new URLSearchParams(location.search).get('start') === '1') setPlaying(true);
+      total = chapter.count;
+      $('wtitle').textContent = chapter.title;
+      $('wtotal').textContent = total;
+      show(working);
+      startJob();
     } catch (e) {
       const why = (e.name === 'AbortError')
         ? 'السايت مش بيرد، جرّب لينك تاني أو جرّب بعد شوية'
         : e.message;
       $('err').textContent = 'مش راضي يفتح الفصل: ' + why;
-      reader.classList.remove('on');
-      landing.style.display = 'flex';
+      show(landing);
     } finally {
       clearTimeout(timer);
       btn.disabled = false; btn.textContent = 'افتح الفصل';
@@ -211,116 +222,130 @@
     });
   }
 
-  // ---------- pages ----------
-  function ensure(i) {
-    if (i < 1 || !chapter || i > chapter.count) return Promise.resolve(null);
-    if (cache.has(i)) return Promise.resolve(cache.get(i));
-    if (pending.has(i)) return pending.get(i);
-    const p = fetch(`/api/page?c=${chapter.id}&i=${i}`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const blob = await r.blob();
-        const item = {
-          url: URL.createObjectURL(blob),
-          secs: parseFloat(r.headers.get('X-Page-Seconds') || '0'),
-          blocks: parseInt(r.headers.get('X-Page-Blocks') || '0', 10),
-          translated: parseInt(r.headers.get('X-Page-Translated') || '0', 10),
-          left: parseInt(r.headers.get('X-Page-Left') || '0', 10),
-        };
-        cache.set(i, item); pending.delete(i);
-        return item;
-      })
-      .catch((e) => { pending.delete(i); throw e; });
-    pending.set(i, p);
-    return p;
-  }
-
-  function prefetch(from) {
-    if (!chapter) return;
-    [from + 1, from + 2].forEach((i) => {
-      if (i >= 1 && i <= chapter.count && !cache.has(i)) ensure(i).catch(() => {});
-    });
-  }
-
-  function showLoading(i, secs) {
-    stage.innerHTML = '';
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = `<div class="spinner"></div><b>بيترجم صفحة ${i}</b>
-      <div class="secs">${secs ? secs + ' ث' : '…'}</div>`;
-    stage.appendChild(card);
-    const t0 = Date.now();
-    clearInterval(loadTimer);
-    loadTimer = setInterval(() => {
-      const s = card.querySelector('.secs');
-      if (s) s.textContent = ((Date.now() - t0) / 1000).toFixed(1) + ' ث';
-    }, 200);
-  }
-
-  function showError(i, msg) {
-    stage.innerHTML = '';
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = `<b style="color:var(--bad)">صفحة ${i} مش راضية</b>
-      <div>${msg}</div>`;
-    const b = document.createElement('button');
-    b.className = 'btn ghost'; b.style.maxWidth = '220px'; b.textContent = 'جرّب تاني';
-    b.onclick = () => goTo(i, {force: true});
-    card.appendChild(b);
-    stage.appendChild(card);
-    if (playing && chapter) {
-      setTimeout(() => { if (index === i) goTo(i + 1); }, 5000);
-    }
-  }
-
-  async function goTo(i, opts = {}) {
-    if (!chapter) return;
-    i = Math.max(1, Math.min(chapter.count, i));
-    index = i;
-    $('jump').value = i;
-    $('count').textContent = i + ' / ' + chapter.count;
-    $('progress').firstElementChild.style.width = (100 * (i - 1) / chapter.count) + '%';
-    stopScroll();
-    if (opts.force) { cache.delete(i); }
-    const hit = cache.get(i);
-    if (!hit) showLoading(i);
-    else { render(hit); prefetch(i); }
+  // ---------- translating the whole chapter ----------
+  async function startJob() {
     try {
-      const item = await ensure(i);
-      if (index !== i) return;               // the reader moved on meanwhile
-      clearInterval(loadTimer);
-      render(item);
-      prefetch(i);
+      await fetch('/api/start?c=' + chapter.id, {method: 'POST'});
+    } catch (_) { /* the poll below reports the state */ }
+    watchProgress();
+  }
+
+  function watchProgress() {
+    clearInterval(poll);
+    poll = setInterval(tick, 1500);
+    tick();
+  }
+
+  async function tick() {
+    if (!chapter) return;
+    let p;
+    try {
+      const r = await fetch('/api/progress?c=' + chapter.id);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      p = await r.json();
     } catch (e) {
-      if (index !== i) return;
-      clearInterval(loadTimer);
-      showError(i, e.message);
+      $('wstate').textContent = 'مش قادر أسأل السيرفر';
+      return;
+    }
+    jobState = p.state; doneCount = p.done;
+    $('wdone').textContent = p.done;
+    $('wtotal').textContent = p.total;
+    $('wbar').style.width = (100 * p.done / Math.max(1, p.total)) + '%';
+    $('wtime').textContent = p.seconds ? (p.seconds + ' ث شغل') : '';
+    $('readnow').disabled = p.done === 0;
+    $('readnow').textContent = p.state === 'done' ? 'اقرأ الفصل' : 'اقرأ اللي خلص';
+    if (p.state === 'done') {
+      $('wstate').textContent = 'الفصل جاهز';
+      $('wnote').textContent = `اتترجم في ${Math.round(p.seconds)} ثانية، ${p.average} ث للصفحة في المتوسط.`;
+      clearInterval(poll);
+      openReader(true);
+    } else if (p.state === 'error') {
+      $('wstate').textContent = 'وقف فيه مشكلة';
+      $('wnote').textContent = p.error || 'حصل خطأ';
+    } else {
+      $('wstate').textContent = 'بيترجم…';
+      if (p.eta) $('wtime').textContent += ` · باقي ${Math.round(p.eta)} ث`;
     }
   }
 
-  function render(item) {
+  // ---------- reading ----------
+  function openReader(autoStart) {
+    clearInterval(poll);
+    show(reader);
+    $('title').textContent = chapter.title;
+    $('sub').textContent = total + ' صفحة';
     stage.innerHTML = '';
-    img.src = item.url;
-    stage.appendChild(img);
+    images = [];
+    for (let i = 1; i <= total; i++) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.dataset.i = i;
+      img.alt = 'صفحة ' + i;
+      img.src = `/api/page?c=${chapter.id}&i=${i}`;
+      img.onload = () => { $('sub').textContent = total + ' صفحة'; };
+      stage.appendChild(img);
+      images.push(img);
+    }
+    const jump = $('jump');
+    jump.innerHTML = '';
+    for (let i = 1; i <= total; i++) {
+      const o = document.createElement('option'); o.value = i; o.textContent = 'ص ' + i;
+      jump.appendChild(o);
+    }
     stage.scrollTop = 0;
-    atEnd = false;
-    $('sub').textContent = `${item.secs ? item.secs + ' ث للصفحة' : ''}` +
-      (item.blocks ? ` · ${item.translated}/${item.blocks} بالونة` : '');
-    if (playing) startScroll();
+    setCount(1);
+    setPlaying(!!autoStart);
+    if (!autoStart) setPlaying(false);
+    // Pages still being lettered answer with a small placeholder; ask again for
+    // those until the chapter is done, so a chapter opened early fills itself in.
+    clearInterval(fill);
+    fill = setInterval(retryPending, 4000);
   }
 
-  // ---------- auto-scroll ----------
+  let fill = null;
+
+  function retryPending() {
+    let waiting = 0;
+    images.forEach((img) => {
+      const h = img.naturalHeight;
+      if (h && h < 1500) {           // the placeholder, not a real page
+        waiting++;
+        const src = img.src.split('&t=')[0];
+        img.src = src + '&t=' + Date.now();
+      }
+    });
+    if (!waiting) clearInterval(fill);
+  }
+
+  function setCount(i) {
+    $('count').textContent = i + ' / ' + total;
+    $('progress').firstElementChild.style.width = (100 * (i - 1) / Math.max(1, total)) + '%';
+    $('jump').value = i;
+  }
+
+  function currentPage() {
+    const top = stage.scrollTop;
+    for (let k = 0; k < images.length; k++) {
+      const img = images[k];
+      if (img.offsetTop + img.offsetHeight > top + 8) return k + 1;
+    }
+    return total;
+  }
+
   function startScroll() {
     stopScroll();
     last = performance.now();
     const step = (now) => {
       const dt = Math.min(0.05, (now - last) / 1000); last = now;
-      if (playing && !atEnd) {
+      if (playing) {
         stage.scrollTop += BASE * SPEEDS[speed].v * dt;
         const max = stage.scrollHeight - stage.clientHeight;
-        if (stage.scrollTop >= max - 1) {
+        setCount(currentPage());
+        if (stage.scrollTop >= max - 1 && !atEnd) {
           atEnd = true;
-          if (auto) setTimeout(() => { if (playing && atEnd) goTo(index + 1); }, 900);
+          setPlaying(false);
+          toast('خلص الفصل');
         }
       }
       raf = requestAnimationFrame(step);
@@ -328,19 +353,14 @@
     raf = requestAnimationFrame(step);
   }
 
-  function stopScroll() {
-    if (raf) cancelAnimationFrame(raf);
-    raf = null;
-  }
+  function stopScroll() { if (raf) cancelAnimationFrame(raf); raf = null; }
 
   function setPlaying(on) {
     playing = on;
     const b = $('play');
     b.textContent = on ? '❚❚' : '▶';
     b.classList.toggle('paused', !on);
-    if (on) {
-      if (stage.querySelector('img')) { atEnd = false; startScroll(); }
-    } else stopScroll();
+    if (on) { atEnd = false; startScroll(); } else stopScroll();
   }
 
   // ---------- controls ----------
@@ -350,17 +370,19 @@
     openChapter(v);
   };
   $('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('open').click(); });
-  $('back').onclick = () => {
-    setPlaying(false); reader.classList.remove('on'); landing.style.display = 'flex';
-  };
+  $('wback').onclick = () => { clearInterval(poll); show(landing); };
+  $('readnow').onclick = () => openReader(false);
+  $('back').onclick = () => { setPlaying(false); show(landing); };
   $('play').onclick = () => {
     if (!chapter) return;
-    if (!playing) { setPlaying(true); toast(auto ? 'بيتقدّم لوحده' : 'شغّال، هيفضل على الصفحة'); }
-    else setPlaying(false);
+    setPlaying(!playing);
+    if (playing) toast(auto ? 'بيتقدّم لوحده' : 'شغّال');
   };
-  $('next').onclick = () => goTo(index + 1);
-  $('prev').onclick = () => goTo(index - 1);
-  $('jump').onchange = (e) => goTo(parseInt(e.target.value, 10));
+  $('jump').onchange = (e) => {
+    const i = parseInt(e.target.value, 10);
+    const img = images[i - 1];
+    if (img) { stage.scrollTop = img.offsetTop; setCount(i); }
+  };
   $('auto').onclick = () => {
     auto = !auto;
     $('auto').classList.toggle('on', auto);
@@ -370,7 +392,9 @@
     speed = (speed + 1) % SPEEDS.length;
     $('speed').textContent = SPEEDS[speed].n;
   };
-  stage.addEventListener('click', () => { if (playing) { setPlaying(false); toast('وقفت'); } else setPlaying(true); });
+  $('top').onclick = () => { stage.scrollTop = 0; setCount(1); };
+  stage.addEventListener('click', () => setPlaying(!playing));
+  stage.addEventListener('scroll', () => { if (!playing) setCount(currentPage()); }, {passive: true});
 
   // ---------- boot ----------
   renderRecent();
