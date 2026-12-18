@@ -689,6 +689,10 @@ class Bot:
             self.send(chat_id, "البوت ده مش متاح للشات ده.")
             return
         text = (msg.get("text") or msg.get("caption") or "").strip()
+        # Arabic-Indic digits (٤٤) and a tilde range (٤٤~٥٤) mean the same as
+        # 44 and 44-54; normalise before any matching below
+        text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+        text = re.sub(r"(\d)\s*[~～]\s*(\d)", r"\1-\2", text)
 
         if text == "شابتر جديد":
             self.send(chat_id, NEW_CHAPTER_PROMPT)
