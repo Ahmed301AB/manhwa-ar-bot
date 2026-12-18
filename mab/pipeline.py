@@ -2691,7 +2691,12 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     base = np.where(crude, _p0, crop).astype(np.int16)
     local = ndimage.median_filter(base, size=15).astype(np.int16)
     if dark_ground:
-        ink = (crop > local + 40) & (crop > 60)
+        # The rim of a light glyph on a dark fill sits only a little above the
+        # fill, and a 40 step left it behind: the blue balloon of chapter 44 kept
+        # a grey ghost of every letter under the Arabic. The soft edge is what
+        # carries a rim, so the step is small here; the alpha below still
+        # decides how much of the fill to move towards the paper.
+        ink = (crop > local + 14) & (crop > 45)
         top = float(np.percentile(crop, 98))
         strength = np.clip((crop - local) / max(1.0, top - float(np.median(local))), 0.0, 1.0)
     else:

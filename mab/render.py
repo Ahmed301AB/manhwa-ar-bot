@@ -487,7 +487,17 @@ def _paper_window(img, box, grow: float = 2.6):
         _raw = np.asarray(crop).astype(np.float32)
         _mean = ndimage.uniform_filter(_raw, size=7)
         _var = ndimage.uniform_filter(_raw * _raw, size=7) - _mean * _mean
-        light = light & (_var < 90.0)
+        # A balloon filled with a dark colour has no bright paper at all: its
+        # fill is the ground, and the lettering on it is what is bright. Read
+        # that way round, the mask is the whole balloon instead of the few white
+        # glyphs left after the erase, and the Arabic is fitted to the balloon's
+        # width instead of a small patch in the middle (chapter 44 of Blade of
+        # Retribution, the dark-blue balloon).
+        if float(np.median(_raw)) < 110.0:
+            _fill = float(np.median(_raw))
+            light = (_raw < _fill + 40.0) & (_var < 90.0)
+        else:
+            light = light & (_var < 90.0)
     except Exception:  # noqa: BLE001 - the brightness mask still stands
         pass
     lab, n = ndimage.label(light)
@@ -802,6 +812,19 @@ def draw_arabic(
     # panel around it are one light area, and a line fitted to that area sits
     # above the balloon's outline and on the drawing below it
     _closed = _enclosed_paper(orig_arr, box, region)
+    # On a balloon filled with a dark colour the enclosed paper is the bright
+    # lettering itself, not the interior: the mask came out as the glyphs, and
+    # the Arabic was fitted to a patch in the middle of the balloon. The flat
+    # fill is the paper there, which _paper_window now returns.
+    if _closed is not None and orig_arr is not None:
+        try:
+            _o = np.asarray(orig_arr)
+            _ox, _oy = max(0, int(box[0])), max(0, int(box[1]))
+            _patch = _o[_oy:int(box[3]), _ox:int(box[2])]
+            if _patch.size and float(np.median(_patch)) < 110.0:
+                _closed = None
+        except Exception:  # noqa: BLE001 - the mask is used as it is
+            pass
     if _closed is not None:
         win = _closed
     # Art inside the balloon is not free space. The English has already been
