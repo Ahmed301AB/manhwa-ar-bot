@@ -198,6 +198,14 @@ def _unfence(raw: str) -> str:
     return m.group(1) if m else raw
 
 
+_NUMBERED = re.compile(r"^\s*(?:\d{1,3}[.)]|[-*\u2022])\s+")
+
+
+def _strip_number(line: str) -> str:
+    """A line with its list marker taken off ("1. " / "2) " / "- " / a bullet)."""
+    return _NUMBERED.sub("", line, count=1).strip()
+
+
 def _parse_array(raw: str, expected: int) -> list[str] | None:
     raw = _clean(_unfence(raw or ""))
     for candidate in (raw, _first_array(raw)):
@@ -225,7 +233,16 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
             if expected == 1 and len(vals) == 1:
                 return vals
             continue
-        if isinstance(val, list) and val and len(val) <= expected:
+        if isinstance(val, list) and val and len(val) > expected:
+            # More items than it was given cannot be mapped position by position:
+            # every line after the extra one would take its neighbour's
+            # translation, and nothing downstream could tell. Refuse the reply and
+            # let the caller ask again, which is what "detect it and retry, never
+            # map positionally" means.
+            log.warning("reply carried %d item(s) for %d line(s); refused, "
+                        "never mapped positionally", len(val), expected)
+            return None
+        if isinstance(val, list) and val:
             out: list[str] = []
             for v in val:
                 if isinstance(v, str):
@@ -241,7 +258,12 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
                 else:
                     out.append("")
             # a short array is a truncated reply, not a failed one: the lines it
-            # did answer are kept and the rest are left for the split retry
+            # did answer are kept and the rest are left for the split retry. The
+            # padding keeps every answer in its own position, so a missing line
+            # never shifts the ones after it.
+            if len(out) < expected:
+                log.warning("reply carried %d item(s) for %d line(s); the rest are "
+                            "asked again", len(out), expected)
             while len(out) < expected:
                 out.append("")
             return out
@@ -274,8 +296,10 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
         while len(stream) < expected:
             stream.append("")
         return stream
-    # last resort: one line per item
-    lines = [ln.strip(' -"') for ln in raw.splitlines() if ln.strip()]
+    # last resort: one line per item. A model told "no numbering" often numbers
+    # anyway ("1. ..."), and the number is not part of the translation: it is
+    # stripped here rather than drawn into the balloon.
+    lines = [_strip_number(ln.strip(' -"')) for ln in raw.splitlines() if ln.strip()]
     if len(lines) == expected:
         return lines
     # A single line asked for and a single line of prose back: take it. The gate
@@ -985,7 +1009,8 @@ class Translator:
         budget reasoning before they write anything: a small cap comes back as a
         200 with no text at all, which reads like a refusal and is not one.
         """
-        cfg = {"temperature": 0.35, "maxOutputTokens": 8192}
+        # temperature 0: one answer per page, the same one every time it is asked
+        cfg = {"temperature": 0.0, "maxOutputTokens": 8192}
         if model.startswith("gemini-4"):
             cfg["thinkingConfig"] = {"thinkingLevel": "low"}
         if getattr(self.pool_spec, "json_mode", False):
@@ -1309,9 +1334,13 @@ class Translator:
         if prov.key:
             headers["Authorization"] = f"Bearer {prov.key}"
         headers.update(prov.headers or {})
+        # temperature 0: the same page asked twice answers the same way, which is
+        # what keeps a repeated bubble identical across a chapter. The old 0.35
+        # also drifted a line's wording between the first ask and the retry.
+        _temp = getattr(prov, "temperature", None)
         body = {
             "model": prov.model,
-            "temperature": float(getattr(prov, "temperature", 0.35) or 0.35),
+            "temperature": float(0.0 if _temp is None else _temp),
             "messages": [
                 # an object-mode pool has to be asked for an object in words as
                 # well: the base prompt asks for a JSON array, and groq answers

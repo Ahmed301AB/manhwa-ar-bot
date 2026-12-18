@@ -37,7 +37,10 @@ class Provider:
     max_tokens: int = 4096        # output cap sent with each request, 0 to omit
     timeout: float = 60.0         # read timeout for one request, in seconds
     json_mode: bool = False       # the service can be held to a JSON object
-    temperature: float = 0.35
+    # translation wants the likeliest wording, not a varied one: temperature 0
+    # is what the Manga Translator app sends, and it is what keeps a line that
+    # comes back twice (a retry, a re-asked page) worded the same way
+    temperature: float = 0.0
     timeouts_before_retire: int = 3   # consecutive read timeouts that retire a pool
     headers: dict = field(default_factory=dict)
 
@@ -94,7 +97,7 @@ PROVIDERS: dict[str, Provider] = {
         model=_env("TRANSLATE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
         key_env="TRANSLATE_API_KEY",
         json_mode=True,
-        temperature=0.3,
+        temperature=0.0,
         timeouts_before_retire=2,
         # Cloudflare allows 300 text-generation requests a minute for this model,
         # so the 12 we used to send was our own brake, not theirs. 60 still sits
@@ -140,7 +143,7 @@ PROVIDERS: dict[str, Provider] = {
         batch=6,
         max_tokens=8192,
         json_mode=True,
-        temperature=0.3,
+        temperature=0.0,
         timeouts_before_retire=2,
         timeout=float(_env("CLOUDFLARE2_TIMEOUT", "150") or 150),
     ),
@@ -159,12 +162,12 @@ PROVIDERS: dict[str, Provider] = {
     rpm=10,
     # groq answered ten-line batches with two to twenty-eight completion tokens
     # and a one-line request with a whole array: the request was too big for what
-    # it finishes inside its cap. Six lines at a low temperature, and JSON mode
-    # so the reply cannot be prose.
+    # it finishes inside its cap. Six lines at temperature 0, and JSON mode so
+    # the reply cannot be prose.
     batch=6,
     max_tokens=8192,
     json_mode=True,
-    temperature=0.2,
+    temperature=0.0,
   ),
     "openai": Provider(
         name="openai",
