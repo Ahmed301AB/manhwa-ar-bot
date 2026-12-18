@@ -1444,7 +1444,13 @@ def _erase_quad_ink(img, orig, quad, grow=3):
         # top and its tinted wash, and a row whose strokes cover it has no free
         # pixel, so a free-pixel-only median carried white down the wash and
         # painted the pale band that stops at the text block.
-        _light = crop[_yy][crop[_yy] > 150]
+        _cols = np.where(m[_yy])[0]
+        if len(_cols):
+            _lo, _hi = max(0, _cols.min() - 25), min(crop.shape[1], _cols.max() + 26)
+            _seg = crop[_yy, _lo:_hi]
+        else:
+            _seg = crop[_yy]
+        _light = _seg[_seg > 150]
         if len(_light) >= 8:
             _last = float(np.median(_light))
         patch[_yy][m[_yy]] = _last
@@ -1513,7 +1519,18 @@ def _residue_pass(img, orig, region, number):
         m = ndimage.binary_dilation(lab[py0:py1, px0:px1] == rid, iterations=2)
         light = win[win > 175]
         colour = int(np.median(light)) if light.size else 245
-        arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1][m] = colour
+        # One flat tone per mark is wrong on a balloon whose paper is shaded:
+        # a leftover in the tinted half was filled with the window's light
+        # median, which is the white half above it (chapter 52 page 12, "THIS
+        # FAR ...": the wash came back as a pale smudge). One tone per row
+        # keeps the shade.
+        _tgt = arr[y0 + py0:y0 + py1, x0 + px0:x0 + px1]
+        _last = colour
+        for _ry in range(win.shape[0]):
+            _l = win[_ry][win[_ry] > 175]
+            if len(_l) >= 8:
+                _last = int(np.median(_l))
+            _tgt[_ry][m[_ry]] = _last
         killed += 1
     if seen:
         log.info("p%d: residue check near %s: %d marks, %d too big, %d off paper, "
