@@ -41,17 +41,17 @@ _session = None
 _session_path = ""
 
 
-def model_path() -> Path:
-    """Where the model is, or an empty path when the detector is switched off."""
+def model_path() -> Path | None:
+    """Where the model is, or None when the detector is switched off."""
     if (os.environ.get("BUBBLE_DETECT", "1") or "1").strip().lower() in ("0", "false", "no", "off"):
-        return Path("")
+        return None
     p = (os.environ.get("BUBBLE_ONNX") or "").strip()
     return Path(p) if p else DEFAULT_MODEL
 
 
 def available() -> bool:
     p = model_path()
-    return bool(p) and p.exists()
+    return p is not None and p.is_file()
 
 
 def _load(path: Path):
@@ -99,7 +99,7 @@ def detect(image: Image.Image, conf: float = CONF) -> list[tuple[int, int, int, 
     keeps whatever it already had either way.
     """
     path = model_path()
-    if not path or not path.exists():
+    if path is None or not path.is_file():
         return []
     try:
         sess = _load(path)
