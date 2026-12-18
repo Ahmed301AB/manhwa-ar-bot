@@ -2915,6 +2915,24 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
         patch[erase] = crop_rgb[_idx[0][erase], _idx[1][erase]]
     else:
         patch[erase] = paper_map[erase].astype(np.uint8)
+    # The ghost the reader sees is not a letter that survived: it is the speckle
+    # of anti-aliased and JPEG-ed remains that fall outside the erase mask and
+    # still read as a grey wash behind the Arabic (chapter 52 page 20 at 2x).
+    # Inside the erased zone, any pixel sitting within a couple of dozen levels
+    # of the paper it lies on is that residue, and it is set to the paper.
+    if (os.environ.get("ERASE_FLATTEN", "1") or "1").strip().lower() not in ("0", "false", "no"):
+        # The ghost is not only around the letters: it is the whole line's
+        # anti-aliased wash, which sits between and beyond the marks the erase
+        # found. The box is a balloon's inside by construction, so the whole
+        # crop is the zone, and only pixels within a couple of dozen levels of
+        # the paper are touched.
+        zone = np.ones_like(erase, dtype=bool)
+        residue = zone & ~erase & (np.abs(crop.astype(np.int16)
+                                          - paper_g.astype(np.int16)) <= 26)
+        if int(residue.sum()) > 20:
+            patch[residue] = np.stack([paper_g] * 3, axis=2)[residue].astype(np.uint8)
+            log.info("flattened %d px of residual ghost at %s",
+                     int(residue.sum()), (x0, y0, x1, y1))
     out = img.copy()
     out.paste(Image.fromarray(patch), (x0, y0))
     colour = tuple(int(v) for v in flat)
