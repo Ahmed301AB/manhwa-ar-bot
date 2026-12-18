@@ -542,7 +542,28 @@ def cover(img: Image.Image, block: Block, strict: bool = False):
     if dark_ground:
         solid = Image.new("RGB", (cw, ch), colour)
     else:
-        solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
+        # One flat tone per bubble is right on a white balloon and wrong on a
+        # shaded one: at 0.88 opacity a flat white painted over a tinted wash
+        # leaves a hard-edged pale band exactly where the English was (chapter
+        # 52 page 2, "SWORD ON ME!!!": the wash is 233,237,240 and the fill
+        # came back 254). Webtoon shading runs in horizontal bands, so take one
+        # tone per row from that row's own unpainted pixels: the band carries
+        # through, the fill still cannot show the ghost of the English because
+        # it is flat within the row, and a white balloon stays white.
+        _arr = np.asarray(img.crop(win)).astype(np.float32)
+        _m = np.asarray(mask) > 0
+        _prof = np.zeros((ch, 3), np.float32)
+        _last = np.array(colour, dtype=np.float32)
+        for _yy in range(ch):
+            _row = _arr[_yy] if _yy < _arr.shape[0] else None
+            if _row is not None:
+                _light = _row[_row.mean(axis=1) > 150]
+                if len(_light) >= 8:
+                    _last = np.median(_light, axis=0)
+            _prof[_yy] = _last
+        solid = Image.fromarray(
+            np.clip(np.repeat(_prof[:, None, :], cw, axis=1), 0, 255).astype(np.uint8))
+        solid = Image.blend(solid, soft, 0.10)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), mask)
 
@@ -817,9 +838,28 @@ def repaint_interior(img: Image.Image, block, avoid=(), in_bubble: bool = False,
         mask[by0:by1, bx0:bx1] = True
     m = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.0))
     soft = img.crop(win).filter(ImageFilter.GaussianBlur(max(6, min(cw, ch) // 10)))
-    if sum(colour) / 3 > 150:      # a light bubble reads as a clean white bubble
-        colour = tuple(min(255, int(c * 0.25 + 255 * 0.75)) for c in colour)
-    solid = Image.blend(soft, Image.new("RGB", (cw, ch), colour), 0.88)
+    # The text block's own box is painted flat by the mask above, so on a
+    # shaded balloon this fill came back as a hard-edged pale band that stopped
+    # exactly at the text block (chapter 52 page 2, "SWORD ON ME!!!": the wash
+    # is 233,237,240 and the fill painted 254 - the 75%-toward-white push plus
+    # the 0.88 blend of one flat tone). Take one tone per row from that row's
+    # own unpainted pixels instead: the wash's horizontal shading carries
+    # through, a white balloon stays white, and the fill still cannot show the
+    # ghost of the English because it is flat within the row.
+    _arr = np.asarray(img.crop(win)).astype(np.float32)
+    _m = np.asarray(m) > 0
+    _prof = np.zeros((ch, 3), np.float32)
+    _last = np.array(colour, dtype=np.float32)
+    for _yy in range(ch):
+        _row = _arr[_yy] if _yy < _arr.shape[0] else None
+        if _row is not None:
+            _light = _row[_row.mean(axis=1) > 150]
+            if len(_light) >= 8:
+                _last = np.median(_light, axis=0)
+        _prof[_yy] = _last
+    solid = Image.fromarray(
+        np.clip(np.repeat(_prof[:, None, :], cw, axis=1), 0, 255).astype(np.uint8))
+    solid = Image.blend(solid, soft, 0.10)
     out = img.copy()
     out.paste(solid, (win[0], win[1]), m)
     # the Arabic goes where the English was, with room to fill the bubble, and

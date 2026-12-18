@@ -1432,7 +1432,22 @@ def _erase_quad_ink(img, orig, quad, grow=3):
     patch = arr[y0:y1, x0:x1]
     light = crop[~m]
     colour = int(np.median(light)) if light.size else int(paper)
-    patch[m] = colour
+    # One flat tone for the whole quad is right on a white balloon and wrong on
+    # a shaded one: a dense line of English on a tinted wash comes back as a
+    # hard-edged pale band exactly the size of the line (chapter 52 page 2,
+    # "SWORD ON ME!!!": wash 233,237,240 -> fill 254). Fill each row from that
+    # row's own unpainted pixels, so the wash's horizontal shading carries
+    # through and a white balloon is unchanged.
+    _last = float(colour)
+    for _yy in range(crop.shape[0]):
+        # Light pixels anywhere in the row: the quad spans the balloon's white
+        # top and its tinted wash, and a row whose strokes cover it has no free
+        # pixel, so a free-pixel-only median carried white down the wash and
+        # painted the pale band that stops at the text block.
+        _light = crop[_yy][crop[_yy] > 150]
+        if len(_light) >= 8:
+            _last = float(np.median(_light))
+        patch[_yy][m[_yy]] = _last
     arr[y0:y1, x0:x1] = patch
     return Image.fromarray(arr), int(m.sum())
 
@@ -1634,6 +1649,16 @@ def _skip_text(bucket: set, text: str) -> None:
     key = _skip_key(text)
     if key:
         bucket.add(key)
+
+
+def _dump_stage(img, tag):
+    """Write a stage's image for a one-off comparison. Debug only."""
+    try:
+        import os as _os
+        _os.makedirs("/tmp/dbg3", exist_ok=True)
+        img.save("/tmp/dbg3/%s.png" % tag)
+    except Exception:
+        pass
 
 
 def _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats,
@@ -2903,33 +2928,114 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     _ref = max(1.0, float(np.median(_p0)))
     paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / _ref), 0, 255)
     patch = crop_rgb.copy()
-    # Each erased pixel is filled from the nearest pixel that is not being
-    # erased, so a letter that crossed hair is filled with hair and a letter on
-    # paper is filled with paper. One paper tone per box, however it is
-    # measured, cannot be right when the box crosses two different things: that
-    # is what painted pale grey over the hair on the Rust pages.
-    _ok = ~ndimage.binary_dilation(erase, iterations=1)
-    if _ok.any():
-        _idx = ndimage.distance_transform_edt(
-            ~_ok, return_distances=False, return_indices=True)
-        patch[erase] = crop_rgb[_idx[0][erase], _idx[1][erase]]
-    else:
-        patch[erase] = paper_map[erase].astype(np.uint8)
-    # The ghost the reader sees is not a letter that survived: it is the speckle
-    # of anti-aliased and JPEG-ed remains that fall outside the erase mask and
-    # still read as a grey wash behind the Arabic (chapter 52 page 20 at 2x).
-    # Inside the erased zone, any pixel sitting within a couple of dozen levels
-    # of the paper it lies on is that residue, and it is set to the paper.
-    if (os.environ.get("ERASE_FLATTEN", "1") or "1").strip().lower() not in ("0", "false", "no"):
-        # The ghost is not only around the letters: it is the whole line's
-        # anti-aliased wash, which sits between and beyond the marks the erase
-        # found. The box is a balloon's inside by construction, so the whole
-        # crop is the zone, and only pixels within a couple of dozen levels of
-        # the paper are touched.
-        zone = np.ones_like(erase, dtype=bool)
-        residue = zone & ~erase & (np.abs(crop.astype(np.int16)
-                                          - paper_g.astype(np.int16)) <= 26)
-        if int(residue.sum()) > 20:
+    # The ghost the reader sees is not a letter that survived the erase: it is
+    # the line's own anti-aliased and JPEG-ed remains, the wash between and
+    # beyond the marks the erase found. Two ways to clear it, and the second is
+    # the one that leaves a clean balloon:
+    #
+    #  * fill the erased marks from the nearest pixel that is not being erased
+    #    and flatten anything within a couple of dozen levels of the paper
+    #    (ERASE_INPAINT=0), which still leaves speckle behind the Arabic;
+    #  * inpaint the whole block - marks, rim and residue - with cv2, so the
+    #    balloon comes back as its own paper instead of a patchwork of borrowed
+    #    pixels (ERASE_INPAINT=1, the default).
+    residue = np.ones_like(erase, dtype=bool) & ~erase & (
+        np.abs(crop.astype(np.int16) - paper_g.astype(np.int16)) <= 26)
+    use_inpaint = (os.environ.get("ERASE_INPAINT", "1") or "1").strip().lower() not in (
+        "0", "false", "no")
+    try:
+        with open("/tmp/erase_trace.log", "a") as _t:
+            _t.write("box %s inpaint=%s erase=%d residue=%d paper_g=%s\n" % (
+                (x0, y0, x1, y1), use_inpaint, int(erase.sum()),
+                int(residue.sum()), np.asarray(paper_g).ravel()[:1]))
+    except Exception:
+        pass
+    _shift_seen = "no-shift-branch"
+    if use_inpaint and int((erase | residue).sum()) > 20:
+        try:
+            import cv2
+            # Only the marks themselves and two pixels of rim. Inpainting the
+            # residue too made the mask a rectangle over the balloon's own wash
+            # and the fill came back white (chapter 52 page 3, first attempt):
+            # cv2 fills from the mask's boundary, and a boundary that includes
+            # the paper gives paper, not the wash the balloon actually has.
+            mask = (erase.astype(np.uint8)) * 255
+            mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=1)
+            patch = cv2.inpaint(crop_rgb, mask, 4, cv2.INPAINT_TELEA)
+            # cv2 fills from the mask boundary, and the boundary of a wide mask
+            # is the balloon's paper, so a masked band comes back white even
+            # when the balloon's own wash there is tinted (chapter 52 page 3,
+            # second line). Shift the fill onto the tone of the ring just
+            # outside the mask, keeping the fill's own texture.
+            # The erase mask covers a whole line block, not just the glyphs,
+            # so cv2 fills that block from its four sides: where the block sits
+            # on a tinted balloon the top side is white paper and the block
+            # comes back as a hard-edged white band (chapter 52 page 2, "SWORD
+            # ON ME!!!"). Webtoon balloons are shaded in horizontal bands, so
+            # refill each masked row from that row's own left and right edge
+            # and interpolate across: the wash tone carries through, and a
+            # vertical gradient survives too.
+            m = mask > 0
+            for _y in range(m.shape[0]):
+                _row = m[_y]
+                if not _row.any():
+                    continue
+                _free = np.where(~_row)[0]
+                if len(_free) == 0:
+                    continue
+                _xs = np.where(_row)[0]
+                _lo, _hi = _free[_free < _xs.min()], _free[_free > _xs.max()]
+                if len(_lo) and len(_hi):
+                    _l = patch[_y, _lo[-3:]].astype(np.float32).mean(axis=0)
+                    _r = patch[_y, _hi[:3]].astype(np.float32).mean(axis=0)
+                    _t = np.linspace(0.0, 1.0, len(_xs))[:, None]
+                    patch[_y, _xs] = (_l[None, :] * (1 - _t) + _r[None, :] * _t
+                                      ).astype(np.uint8)
+                elif len(_lo) or len(_hi):
+                    _edge = patch[_y, (_lo[-3:] if len(_lo) else _hi[:3])]
+                    patch[_y, _xs] = _edge.astype(np.float32).mean(axis=0
+                                                                ).astype(np.uint8)
+            if m.any():
+                _soft = cv2.GaussianBlur(patch, (0, 0), 1.2)
+                patch[m] = _soft[m]
+            _shift_seen = "rowfill"
+            try:
+                import os as _os
+                _os.makedirs("/tmp/dbg", exist_ok=True)
+                Image.fromarray(crop_rgb).save("/tmp/dbg/%d_before.png" % y0)
+                Image.fromarray((mask > 0).astype(np.uint8) * 255).save(
+                    "/tmp/dbg/%d_mask.png" % y0)
+                Image.fromarray(patch).save("/tmp/dbg/%d_after.png" % y0)
+            except Exception:
+                pass
+            try:
+                with open("/tmp/erase_trace.log", "a") as _t:
+                    _t.write("  inpaint mask=%d ring=%d shift=%s\n" % (
+                        int((mask > 0).sum()), int(ring.sum()) if 'ring' in dir() else -1,
+                        str(_shift_seen)))
+            except Exception:
+                pass
+            log.info("inpainted %d px of lettering and residue at %s",
+                     int((mask > 0).sum()), (x0, y0, x1, y1))
+        except Exception as exc:  # noqa: BLE001 - a fill that fails is not a page
+            log.warning("inpaint failed at %s (%s), falling back to the fill",
+                        (x0, y0, x1, y1), exc)
+            use_inpaint = False
+    if not use_inpaint:
+        # Each erased pixel is filled from the nearest pixel that is not being
+        # erased, so a letter that crossed hair is filled with hair and a letter
+        # on paper is filled with paper. One paper tone per box, however it is
+        # measured, cannot be right when the box crosses two different things:
+        # that is what painted pale grey over the hair on the Rust pages.
+        _ok = ~ndimage.binary_dilation(erase, iterations=1)
+        if _ok.any():
+            _idx = ndimage.distance_transform_edt(
+                ~_ok, return_distances=False, return_indices=True)
+            patch[erase] = crop_rgb[_idx[0][erase], _idx[1][erase]]
+        else:
+            patch[erase] = paper_map[erase].astype(np.uint8)
+        if (os.environ.get("ERASE_FLATTEN", "1") or "1").strip().lower() not in (
+                "0", "false", "no") and int(residue.sum()) > 20:
             patch[residue] = np.stack([paper_g] * 3, axis=2)[residue].astype(np.uint8)
             log.info("flattened %d px of residual ghost at %s",
                      int(residue.sum()), (x0, y0, x1, y1))
@@ -3989,6 +4095,34 @@ _MANUAL_INK = {
 }
 
 
+def _fill_row_tone(img, mask, x0, y0, colour):
+    """Fill a mask with one tone per row, taken from that row's own free pixels.
+
+    A single flat paper colour is right on a white balloon and wrong on a shaded
+    one. A line of English sitting on a tinted wash came back as a hard-edged
+    pale band that stopped at the text block (chapter 52 page 2, "SWORD ON
+    ME!!!": the wash is 233,237,240 and the flat fill painted 254). Webtoon
+    shading runs in horizontal bands, so a row's own neighbours carry the right
+    tone; a white balloon is unchanged because its rows are white.
+    """
+    arr = np.asarray(img.convert("RGB")).copy()
+    h, w = mask.shape
+    m = mask.astype(bool)
+    sub = arr[y0:y0 + h, x0:x0 + w].astype(np.float32)
+    out = sub.copy()
+    last = np.array(colour, dtype=np.float32)
+    for yy in range(h):
+        # Light pixels anywhere in the row, not just the unmasked ones: a line
+        # box can be masked whole, and then carrying the tone down from the row
+        # above paints the paper's white across a tinted wash.
+        light = sub[yy][sub[yy].mean(axis=1) > 150]
+        if len(light) >= 8:
+            last = np.median(light, axis=0)
+        out[yy][m[yy]] = last
+    arr[y0:y0 + h, x0:x0 + w] = np.clip(out, 0, 255).astype(np.uint8)
+    return Image.fromarray(arr)
+
+
 def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes=None, painted=None):
     from scipy import ndimage
     from PIL import ImageDraw
@@ -4059,8 +4193,7 @@ def _manual_ink_pass(img, orig, cfg, translator, rep, number, stats, paint_boxes
         ys, xs = np.where(mask)
         mx0, my0 = int(xs.min()), int(ys.min())
         mx1, my1 = int(xs.max()) + 1, int(ys.max()) + 1
-        img.paste(Image.new("RGB", (mask.shape[1], mask.shape[0]), colour), (x0, y0),
-                  Image.fromarray((mask * 255).astype(np.uint8)))
+        img = _fill_row_tone(img, mask, x0, y0, colour)
         if paint_boxes is not None:
             paint_boxes.append((x0 + mx0, y0 + my0, x0 + mx1, y0 + my1))
         if painted is not None:
@@ -4350,8 +4483,7 @@ def _residual_pass(img, orig, cfg, translator, rep, number, stats, painted, pain
             continue
         mx0, my0 = int(xs.min()) + ox, int(ys.min()) + oy
         mx1, my1 = int(xs.max()) + 1 + ox, int(ys.max()) + 1 + oy
-        img.paste(Image.new("RGB", (mask.shape[1], mask.shape[0]), colour),
-                  (ox, oy), Image.fromarray((mask * 255).astype(np.uint8)))
+        img = _fill_row_tone(img, mask, ox, oy, colour)
         if done is None:
             if paint_boxes is not None:
                 paint_boxes.append((mx0, my0, mx1, my1))
@@ -4499,8 +4631,10 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
             log.error("p%d: three residual rounds and Latin is still being found; "
                       "the gate has to fail this page rather than ship it", number)
     if cfg.provider != "none":
+        _dump_stage(img, "before_second")
         if not fast_page():
             img = _second_pass(img_orig, img, cfg, translator, rep, number, painted, stats)
+        _dump_stage(img, "after_second")
         # the second pass letters what the first one missed, and a bubble with
         # two lines can come out of it with the second line still in English
         # under fresh Arabic ("لماذا أنت" over "SURPRISED?"). The found-ink pass
@@ -4511,7 +4645,9 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
                                  painted, paint_boxes, bubbles, final=True)
         # a line's paint can stop a letter short, leaving "IN" or "UP" inside an
         # otherwise Arabic bubble: clear those leftovers here, last
+        _dump_stage(img, "before_stray")
         img = _stray_ink_pass(img, img_orig, bubbles, painted, number, rep)
+        _dump_stage(img, "after_stray")
         try:
             # the paint boxes are swept too: a bubble the detector missed has
             # no region of its own, and its English is inside a box we painted

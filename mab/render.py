@@ -1205,8 +1205,18 @@ def draw_arabic(
             log.warning("p%d: the balloon clip failed: %s", number, exc)
     if _snap is not None:
         try:
+            import os as _os
+            _os.makedirs("/tmp/dbg2", exist_ok=True)
+            Image.fromarray(_snap.astype(np.uint8)).save("/tmp/dbg2/p%d_pre.png" % number)
+        except Exception:
+            pass
+        try:
             _now = np.asarray(img.crop(_p0)).astype(np.int16)
             _d = (np.abs(_now - _snap).sum(axis=2) > 0)
+            try:
+                Image.fromarray(_now.astype(np.uint8)).save("/tmp/dbg2/p%d_post.png" % number)
+            except Exception:
+                pass
             if _d.any():
                 ys, xs = np.nonzero(_d)
                 log.info("p%d: painted %d px at (%d,%d)-(%d,%d), asked for box %s on a %dx%d page",
