@@ -1292,6 +1292,59 @@ class Translator:
                 raise
         raise PoolFailed("pollinations", last)
 
+    # NLLB-200 on this machine: no network, no quota, no key. Loaded once and
+    # kept for the life of the process - the model is 600M int8 and loads in
+    # under a second, but there is no reason to pay that per page.
+    NLLB_MODEL = os.environ.get("NLLB_MODEL", "/data/home/models/nllb-600m-int8")
+
+    def _nllb_load(self):
+        import ctranslate2
+        import sentencepiece as spm
+        from pathlib import Path
+        tr = ctranslate2.Translator(self.NLLB_MODEL, device="cpu",
+                                    compute_type="int8", intra_threads=4)
+        sp = spm.SentencePieceProcessor()
+        sp.load(str(Path(self.NLLB_MODEL) / "sentencepiece.bpe.model"))
+        return tr, sp
+
+    def _nllb(self, texts: list[str]) -> list[str]:
+        """Translate a page's lines offline, in one batch.
+
+        NLLB wants its language tokens in the stream: the source token in front
+        of the encoded line, a target prefix on the decoder, and the
+        end-of-sentence token at the end of the source. Leaving that last one
+        off is what made the first attempt decode a page of dashes.
+        """
+        if getattr(self, "_nllb_state", None) is None:
+            self._nllb_state = self._nllb_load()
+        tr, sp = self._nllb_state
+        src_tok, tgt = "eng_Latn", "arb_Arab"
+
+        def pick(item):
+            # The pipeline hands an engine one item per line, and an item may be
+            # the line itself or the {"before", "line", "after"} object it uses
+            # for context. Encoding that object as text translated the Python
+            # repr - "{"قبل": "لا... لا...!"} ..." - which the gate then threw
+            # away, so a page came back in English while the model was fine.
+            if isinstance(item, dict):
+                for k in ("line", "text", "src"):
+                    if item.get(k):
+                        return str(item[k])
+                return ""
+            return str(item)
+
+        lines = [pick(t) for t in texts]
+        batch = [[src_tok] + sp.encode(t, out_type=str) + ["</s>"] for t in lines]
+        out = tr.translate_batch(batch, target_prefix=[[tgt]] * len(batch),
+                                 beam_size=4, max_decoding_length=256)
+        results = []
+        for o in out:
+            ids = o.hypotheses[0]
+            if ids and ids[0] == tgt:
+                ids = ids[1:]
+            results.append(sp.decode(ids).strip())
+        return results
+
     def _google_free_one(self, text: str) -> str:
         r = self.session.get(
             "https://translate.googleapis.com/translate_a/single",
@@ -1553,6 +1606,8 @@ class Translator:
             )
         if name == "google_free":
             return self._google_free(texts)
+        if name == "nllb":
+            return self._nllb(texts)
         if name == "stub":
             # A fixed Arabic line, no network. The whole pipeline (OCR, the
             # dialogue filter, the lanes, the paint, the PDF) runs exactly as it

@@ -178,7 +178,7 @@ PROVIDERS: dict[str, Provider] = {
 
 # Names that are not OpenAI-shaped providers at all: they keep their own code
 # paths and must not be resolved into a Provider.
-LOCAL_ENGINES = {"pollinations", "google_free", "none", "stub"}
+LOCAL_ENGINES = {"pollinations", "google_free", "nllb", "none", "stub"}
 
 
 def _pool_rpm(name: str, default: int) -> int:
