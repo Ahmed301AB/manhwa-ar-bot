@@ -228,6 +228,27 @@ def render_page(chapter: dict, index: int) -> tuple[Path, dict]:
         page_img = pieces[0]
         buf = io.BytesIO()
         page_img.convert("RGB").save(buf, "JPEG", quality=88, optimize=False)
+        # A page whose balloons all came back in English is not a finished page:
+        # it is what a spent model looks like. It is served for this request but
+        # not written to the cache, so the next walk letters it again instead of
+        # the reader keeping a chapter of English forever.
+        blank_translation = rep.blocks > 0 and rep.translated == 0
+        if blank_translation:
+            log.warning("page %d: %d block(s) and no Arabic - not cached, it will be "
+                        "lettered again when the model answers", index, rep.blocks)
+            meta = {
+                "index": index,
+                "seconds": round(time.time() - started, 1),
+                "ocr": round(float(stats.get("ocr", 0.0)), 1),
+                "draw": round(float(stats.get("draw", 0.0)), 1),
+                "blocks": rep.blocks,
+                "translated": 0,
+                "left_english": len(rep.leftover_english),
+                "requests": calls_made,
+                "partial": True,
+                "size": list(page_img.size),
+            }
+            return _write_temp(buf.getvalue()), meta
         out.write_bytes(buf.getvalue())
         for piece in pieces[1:]:
             try:
@@ -428,6 +449,15 @@ def _chapter_by_id(cid: str) -> dict:
     with _chapters_lock:
         _chapters[cid] = chapter
     return chapter
+
+
+def _write_temp(data: bytes) -> Path:
+    """A page that is not fit to keep: served once, then thrown away."""
+    tmp = CACHE / "partial"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"{hashlib.sha1(data).hexdigest()[:16]}.jpg"
+    path.write_bytes(data)
+    return path
 
 
 PLACEHOLDER = None

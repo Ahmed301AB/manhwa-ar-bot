@@ -213,6 +213,19 @@ def _parse_array(raw: str, expected: int) -> list[str] | None:
                 return [val.strip()]
             continue
         if isinstance(val, dict):
+            # The prompt asks for {"lines": ["...", "..."]} and the models answer
+            # exactly that. Nothing read it: the values here were expected to be
+            # strings, so a list of strings fell through and the whole batch was
+            # thrown away as unparsable, which is why a page came back in English
+            # while the model had answered it correctly.
+            for k in ("lines", "translations", "translations_ar", "result", "data", "output"):
+                inner = val.get(k)
+                if isinstance(inner, list):
+                    out = [v.strip() if isinstance(v, str) else "" for v in inner]
+                    if any(out):
+                        while len(out) < expected:
+                            out.append("")
+                        return out[:expected]
             # one object for one line, or a map of source line -> translation
             for k in ("line", "text", "translation", "arabic", "ar"):
                 if isinstance(val.get(k), str) and val[k].strip():
