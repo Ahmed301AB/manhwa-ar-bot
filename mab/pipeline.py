@@ -4646,6 +4646,22 @@ def run(
             chapter = fetch.fetch_chapter(chapter_url, cfg)
         rep.title = chapter.title
         rep.chapter_url = chapter.url
+        # The series asked for and the series the page belongs to are two
+        # different things. A guessed chapter URL once redirected to another
+        # manhwa, and the run lettered and delivered the wrong series (chapter
+        # 43 of "Genius Writer's Random Workshop" sent for "Blade of
+        # Retribution"). The title is on the page, so it is checked here,
+        # before a single line is translated, and the run stops rather than
+        # delivering the wrong chapter.
+        _slug = (cfg.default_series_url or "").rstrip("/").split("/")[-1].lower()
+        _wanted = [w for w in re.split(r"[-_]+", _slug)
+                   if len(w) >= 4 and w not in ("manga", "manhwa", "comic", "read", "series", "chapter")]
+        _title_low = (chapter.title or "").lower()
+        log.info("chapter title: %r, series asked for: %s", chapter.title, cfg.default_series_url)
+        if _wanted and _title_low and not any(w in _title_low for w in _wanted):
+            raise RuntimeError(
+                "the page is %r but the series asked for is %r: refusing to letter the wrong series"
+                % (chapter.title, cfg.default_series_url))
         rep.notes.extend(chapter.notes)
         sources = list(chapter.image_urls)[: max(1, int(cfg.max_pages))]
         referer = chapter.url
