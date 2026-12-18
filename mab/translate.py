@@ -97,6 +97,7 @@ PROMPT_MSA = """You translate English comic and manhwa dialogue into clear Moder
 
 Rules:
 - Write contemporary فصحى: correct, natural, and easy to read. No colloquial or dialect words (no عامية, no Egyptian or Levantine forms).
+- Say what the character means the way an Arabic speaker would say it, not the English word order: "IF IT'S A KNIFE, ISN'T THAT YOUR SPECIALTY?" is "لو كان سكينًا، أليست هذه مهنتك؟", never "أليست هذه هي اختصاصك إن كانت سكينا؟".
 - Keep each line short and punchy. It has to fit in a speech bubble, so aim for the same length as the English or shorter.
 - Keep character names in Arabic letters, unchanged.
 - Keep exclamation and question marks. Shouts and sound effects become short Arabic exclamations.
