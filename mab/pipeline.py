@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
+from . import bubbles_ml
+
 try:
     from scipy import ndimage
 except Exception:  # pragma: no cover - scipy is a hard requirement
@@ -4409,6 +4411,23 @@ def _render_page(img: Image.Image, cfg, translator, rep: Report, number: int,
     grounds: list[tuple[int, int, int, int]] = []
     _t2 = time.time()
     bubbles = _bubble_regions(img_orig) if cfg.provider != "none" else None
+    if bubbles is not None:
+        # A balloon on a dark page, a balloon whose paper matches the art behind
+        # it, and a balloon whose outline has a gap all have no closed light
+        # region, so the scan above cannot see them. The ONNX detector is a
+        # second opinion that is only ever added: a box the page already holds is
+        # not added again, and nothing found here is ever removed.
+        # BUBBLE_DETECT=0 (or no model file) restores the old behaviour exactly.
+        try:
+            _seen = bubbles_ml.detect(img_orig)
+            _extra = bubbles_ml.add_to(bubbles, _seen)
+        except Exception as exc:  # noqa: BLE001 - a detector must never fail a chapter
+            log.warning("p%d: bubble detector skipped: %s", number, exc)
+            _seen, _extra = [], []
+        if _extra:
+            log.info("p%d: bubble detector saw %d box(es), added %d the page did not "
+                     "hold: %s", number, len(_seen), len(_extra), _extra)
+            bubbles = bubbles + _extra
     img = _letter_blocks(img, blocks, cfg, translator, rep, number, painted, stats, paint_boxes,
                          orig=img_orig, bubbles=bubbles, grounds=grounds)
     if cfg.provider != "none" and fast_page():
