@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import numpy as np
 import re
 from functools import lru_cache
@@ -200,8 +201,39 @@ def _draw_args() -> dict:
     return {}
 
 
+# Fitting asks the same string its width at the same size many times: the fit
+# loop walks the sizes, and draw_arabic fits the same line again for every
+# candidate box (the paper window, the grown box, the balloon rectangle). A
+# measurement is a pure function of the font and the text, so it is cached;
+# DRAW_FAST=0 measures every call the way it used to.
+_FAST = (os.environ.get("DRAW_FAST", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+_FONTS_BY_SIZE: dict = {}
+_MEASURE_CACHE: dict = {}
+
+
+def _font_at(font_path: str, size: int) -> ImageFont.FreeTypeFont:
+    """The font at this size, loaded once instead of once per candidate size."""
+    if not _FAST:
+        return ImageFont.truetype(font_path, size)
+    key = (font_path, int(size))
+    hit = _FONTS_BY_SIZE.get(key)
+    if hit is None:
+        hit = ImageFont.truetype(font_path, int(size))
+        _FONTS_BY_SIZE[key] = hit
+    return hit
+
+
 def _measure(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> float:
-    return draw.textlength(_shape(text), font=font, **_draw_args())
+    if not _FAST:
+        return draw.textlength(_shape(text), font=font, **_draw_args())
+    key = (getattr(font, "path", ""), font.size, text)
+    hit = _MEASURE_CACHE.get(key)
+    if hit is None:
+        hit = draw.textlength(_shape(text), font=font, **_draw_args())
+        if len(_MEASURE_CACHE) > 400000:
+            _MEASURE_CACHE.clear()
+        _MEASURE_CACHE[key] = hit
+    return hit
 
 
 def _split_word(draw: ImageDraw.ImageDraw, word: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
@@ -271,7 +303,7 @@ def fit(
     for break_words in (False, True):
         size = max(min_size, min(max_size, int(box_h / LINE_SPACING)))
         while size >= min_size:
-            font = ImageFont.truetype(font_path, size)
+            font = _font_at(font_path, size)
             lines = wrap(draw, text, font, box_w, break_words=break_words)
             need_h = int(len(lines) * size * LINE_SPACING)
             widest = max((_measure(draw, ln, font) for ln in lines), default=0)
@@ -1022,7 +1054,10 @@ def draw_arabic(
     # the same bubble. At 55% the line is still lettered at the largest size the
     # bubble's paper allows, and only a line that would come out under that is
     # left as drawn.
-    en_h = _ink_height(orig_arr, ceiling) if (orig_arr is not None and ceiling) else 0
+    # the same measurement as _en_cap above, taken once: it walks the ink of the
+    # box row by row and the answer cannot have changed between the two calls
+    en_h = _en_cap if _FAST else (
+        _ink_height(orig_arr, ceiling) if (orig_arr is not None and ceiling) else 0)
     # The smaller of the two guards wins: the ratio protects a small bubble, the
     # absolute floor stops a huge English from demanding more than a reader needs.
     absolute = max(8, int(round(FLOOR_PX * img.width / 800.0)))

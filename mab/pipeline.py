@@ -2570,6 +2570,38 @@ def _surviving_english(img, orig, before, box) -> int:
     return int(left.sum())
 
 
+# The draw phase's own switch: DRAW_FAST=0 puts every step back the way it was
+# before the draw-pass work, so a page that comes out different can be compared
+# against the old path without a revert.
+_FAST_DRAW = (os.environ.get("DRAW_FAST", "1") or "1").strip().lower() not in (
+    "0", "false", "no", "off")
+
+
+def _rank_filter(arr, size: int, percentile: float):
+    """A windowed percentile of `arr`, the same values scipy returns, cheaper.
+
+    The erase asks three of these per block: the local paper (a 31x31 window at
+    the 20th or 80th percentile) and two 15x15 medians, and together they were
+    95% of the erase's time, which was in turn two thirds of the draw phase.
+
+    An 8-bit image is filtered as 8-bit: scipy's rank filter specialises the
+    smaller element type, and the values here are a grey mean, so the cast is
+    lossless (every value is already a whole number in 0..255) and the result is
+    identical rather than close. PIL's RankFilter was tried and is not
+    equivalent - it differs from scipy inside the image, not only at the edge -
+    so it is not used.
+    """
+    from scipy import ndimage
+    a = np.asarray(arr)
+    if (not _FAST_DRAW) or a.dtype != np.int16 or a.size == 0:
+        return ndimage.percentile_filter(a, percentile, size=size)
+    lo, hi = int(a.min()), int(a.max())
+    if lo < 0 or hi > 255:
+        return ndimage.percentile_filter(a, percentile, size=size)
+    out = ndimage.percentile_filter(a.astype(np.uint8), percentile, size=size)
+    return out.astype(np.int16)
+
+
 def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_box=None):
     """Erase the lettering in `box` letter by letter, and paint nothing else.
 
@@ -2659,11 +2691,10 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     # the ink test then found nothing to erase. Page 2 kept "USED", "OWN" and
     # "ON" at full size with the Arabic drawn around them, and the gate called
     # it 1% because the same test counted them.
-    _p0 = ndimage.percentile_filter(
-        crop.astype(np.int16), 20 if dark_ground else 80, size=31)
+    _p0 = _rank_filter(crop.astype(np.int16), 31, 20 if dark_ground else 80)
     crude = (crop > _p0 + 40) if dark_ground else (crop < _p0 - 40)
     base = np.where(crude, _p0, crop).astype(np.int16)
-    local = ndimage.median_filter(base, size=15).astype(np.int16)
+    local = _rank_filter(base.astype(np.int16), 15, 50)
     if dark_ground:
         ink = (crop > local + 40) & (crop > 60)
         top = float(np.percentile(crop, 98))
@@ -2892,8 +2923,8 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     # the paper under the letters, again with the letters neutralised, so a
     # gradient or a speed line across the panel is followed and a flat panel
     # stays flat
-    paper_g = ndimage.median_filter(
-        np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
+    paper_g = _rank_filter(
+        np.where(strength >= 0.05, local, crop).astype(np.int16), 15, 50)
     # the fill follows the paper beside each letter, pixel by pixel: the 15 px
     # window let the white halo vote for itself and the fill came out white,
     # and capping it at one level for the whole box left a bright outline on a
