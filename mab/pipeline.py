@@ -19,6 +19,11 @@ try:
 except Exception:  # pragma: no cover - scipy is a hard requirement
     ndimage = None
 
+try:
+    import cv2 as _cv2
+except Exception:  # pragma: no cover - opencv is optional, the fill falls back
+    _cv2 = None
+
 
 class _OneShot:
     """A step that may run once. The cap is this object, not a promise."""
@@ -2902,32 +2907,77 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     paper_g = _p0
     _ref = max(1.0, float(np.median(_p0)))
     paper_map = np.clip(flat[None, None, :] * (paper_g[:, :, None] / _ref), 0, 255)
-    patch = crop_rgb.copy()
-    # Each erased pixel is filled from the nearest pixel that is not being
-    # erased, so a letter that crossed hair is filled with hair and a letter on
-    # paper is filled with paper. One paper tone per box, however it is
-    # measured, cannot be right when the box crosses two different things: that
-    # is what painted pale grey over the hair on the Rust pages.
-    _ok = ~ndimage.binary_dilation(erase, iterations=1)
-    if _ok.any():
-        _idx = ndimage.distance_transform_edt(
-            ~_ok, return_distances=False, return_indices=True)
-        patch[erase] = crop_rgb[_idx[0][erase], _idx[1][erase]]
-    else:
-        patch[erase] = paper_map[erase].astype(np.uint8)
+
+    def _nearest_patch() -> np.ndarray:
+        """Fill each erased pixel from the nearest pixel that is not erased.
+
+        A letter that crossed hair is filled with hair and a letter on paper is
+        filled with paper. One paper tone per box, however it is measured,
+        cannot be right when the box crosses two different things: that is what
+        painted pale grey over the hair on the Rust pages.
+        """
+        p = crop_rgb.copy()
+        _ok = ~ndimage.binary_dilation(erase, iterations=1)
+        if _ok.any():
+            _idx = ndimage.distance_transform_edt(
+                ~_ok, return_distances=False, return_indices=True)
+            p[erase] = crop_rgb[_idx[0][erase], _idx[1][erase]]
+        else:
+            p[erase] = paper_map[erase].astype(np.uint8)
+        return p
+
+    def _rim_off(p: np.ndarray) -> float:
+        """How far the paper just outside the letters sits from the paper it had.
+
+        Three pixels out from an erased letter must already be that letter's own
+        paper. What is left when it is not is the grey rim of the English
+        showing under the Arabic.
+        """
+        _ring = (ndimage.binary_dilation(erase, iterations=3)
+                 & ~ndimage.binary_dilation(erase, iterations=1))
+        _judge = _ring & flat_mask
+        if not _judge.any():
+            return 0.0
+        after = p.astype(np.float32).mean(axis=2)
+        return float(np.abs(after[_judge] - paper_g[_judge]).mean())
+
+    # Inpainting rebuilds the paper from the pixels around the letter instead of
+    # copying the nearest one, so a wash, a gradient or screentone carries on
+    # through the hole and the stroke's soft rim is blended into the paper
+    # rather than stamped on from one side. It is what the Manga Translator app
+    # does (Otsu mask, dilate, cv2.inpaint Telea), run on the mask this erase
+    # already builds: the letters, their soft rim and the white halo, and nothing
+    # else, so it can never reach the drawing outside the line.
+    # The copy fill stays as the floor: an inpaint that leaves a worse rim than
+    # the copy does is thrown away.
+    patch = _nearest_patch()
+    _fill_kind = "nearest"
+    if _cv2 is not None and int(erase.sum()) >= 20:
+        try:
+            _mask = np.where(erase, 255, 0).astype(np.uint8)
+            _inpainted = _cv2.inpaint(np.ascontiguousarray(crop_rgb), _mask, 3,
+                                      _cv2.INPAINT_TELEA)
+            _copy_off = _rim_off(patch)
+            _inp_off = _rim_off(_inpainted)
+            if _inp_off <= max(5.0, _copy_off):
+                patch = _inpainted
+                _fill_kind = "inpaint"
+            else:
+                _fill_kind = "nearest (inpaint left a %.0f rim, copy %.0f)" % (
+                    _inp_off, _copy_off)
+        except Exception as exc:  # noqa: BLE001 - the copy fill is the fallback
+            log.warning("inpaint failed at %s: %s", (x0, y0, x1, y1), exc)
+            _fill_kind = "nearest (inpaint failed)"
     out = img.copy()
     out.paste(Image.fromarray(patch), (x0, y0))
     colour = tuple(int(v) for v in flat)
     # the ring test: three pixels out from the erased letters must already be
     # the paper, or the erase left a rim of the English behind
-    ring = ndimage.binary_dilation(erase, iterations=3) & ~ndimage.binary_dilation(erase, iterations=1)
-    judge = ring & flat_mask
-    if judge.any():
-        after = np.asarray(out.crop((x0, y0, x1, y1))).mean(axis=2)
-        off = float(np.abs(after[judge] - paper_g[judge]).mean())
-        if off > 5.0:
-            log.warning("erase left a %.0f grey rim around the letters at %s (%s ground)",
-                        off, (x0, y0, x1, y1), "dark" if dark_ground else "light")
+    off = _rim_off(patch)
+    if off > 5.0:
+        log.warning("erase left a %.0f grey rim around the letters at %s (%s ground, %s)",
+                    off, (x0, y0, x1, y1), "dark" if dark_ground else "light", _fill_kind)
+    log.debug("erase fill at %s: %s, %d px", (x0, y0, x1, y1), _fill_kind, int(erase.sum()))
     if dark_ground:
         log.info("erased %d px of light lettering on a dark ground, ground spread %.0f",
                  int(erase.sum()), float(crop[flat_mask].std()) if flat_mask.any() else 0.0)
