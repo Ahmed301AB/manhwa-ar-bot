@@ -168,6 +168,15 @@ from . import bubble, detect, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
 from .translate import TranslationUnavailable, Translator
 
+# The review pass re-letters the pages that still hold English, and it used to
+# do it one page at a time after the page loop had finished: on chapter 51 that
+# serial stretch was 221 s of a 540 s chapter, because each page waited out its
+# own model call while four cores sat idle. Pages are independent and the page
+# loop already letters them on a pool, so the review does the same.
+# REVIEW_PARALLEL=0 restores the one-page-at-a-time pass.
+_PARALLEL_REVIEW = (os.environ.get("REVIEW_PARALLEL", "1") or "1").strip().lower() not in (
+    "0", "false", "no", "off")
+
 log = logging.getLogger(__name__)
 
 # a translation that carries no Arabic letter is not a translation we can draw
@@ -2570,6 +2579,38 @@ def _surviving_english(img, orig, before, box) -> int:
     return int(left.sum())
 
 
+# The draw phase's own switch: DRAW_FAST=0 puts every step back the way it was
+# before the draw-pass work, so a page that comes out different can be compared
+# against the old path without a revert.
+_FAST_DRAW = (os.environ.get("DRAW_FAST", "1") or "1").strip().lower() not in (
+    "0", "false", "no", "off")
+
+
+def _rank_filter(arr, size: int, percentile: float):
+    """A windowed percentile of `arr`, the same values scipy returns, cheaper.
+
+    The erase asks three of these per block: the local paper (a 31x31 window at
+    the 20th or 80th percentile) and two 15x15 medians, and together they were
+    95% of the erase's time, which was in turn two thirds of the draw phase.
+
+    An 8-bit image is filtered as 8-bit: scipy's rank filter specialises the
+    smaller element type, and the values here are a grey mean, so the cast is
+    lossless (every value is already a whole number in 0..255) and the result is
+    identical rather than close. PIL's RankFilter was tried and is not
+    equivalent - it differs from scipy inside the image, not only at the edge -
+    so it is not used.
+    """
+    from scipy import ndimage
+    a = np.asarray(arr)
+    if (not _FAST_DRAW) or a.dtype != np.int16 or a.size == 0:
+        return ndimage.percentile_filter(a, percentile, size=size)
+    lo, hi = int(a.min()), int(a.max())
+    if lo < 0 or hi > 255:
+        return ndimage.percentile_filter(a, percentile, size=size)
+    out = ndimage.percentile_filter(a.astype(np.uint8), percentile, size=size)
+    return out.astype(np.int16)
+
+
 def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_box=None):
     """Erase the lettering in `box` letter by letter, and paint nothing else.
 
@@ -2659,11 +2700,10 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     # the ink test then found nothing to erase. Page 2 kept "USED", "OWN" and
     # "ON" at full size with the Arabic drawn around them, and the gate called
     # it 1% because the same test counted them.
-    _p0 = ndimage.percentile_filter(
-        crop.astype(np.int16), 20 if dark_ground else 80, size=31)
+    _p0 = _rank_filter(crop.astype(np.int16), 31, 20 if dark_ground else 80)
     crude = (crop > _p0 + 40) if dark_ground else (crop < _p0 - 40)
     base = np.where(crude, _p0, crop).astype(np.int16)
-    local = ndimage.median_filter(base, size=15).astype(np.int16)
+    local = _rank_filter(base.astype(np.int16), 15, 50)
     if dark_ground:
         ink = (crop > local + 40) & (crop > 60)
         top = float(np.percentile(crop, 98))
@@ -2892,8 +2932,8 @@ def _erase_letters(img, orig, box, regions=(), inset=4, pad=8, avoid=(), text_bo
     # the paper under the letters, again with the letters neutralised, so a
     # gradient or a speed line across the panel is followed and a flat panel
     # stays flat
-    paper_g = ndimage.median_filter(
-        np.where(strength >= 0.05, local, crop).astype(np.int16), size=15)
+    paper_g = _rank_filter(
+        np.where(strength >= 0.05, local, crop).astype(np.int16), 15, 50)
     # the fill follows the paper beside each letter, pixel by pixel: the 15 px
     # window let the white halo vote for itself and the fill came out white,
     # and capping it at one level for the whole box left a bright outline on a
@@ -4926,25 +4966,69 @@ def run(
                      ", ".join(str(_p) for _p in _review_pages[:12]),
                      _brought_back, min(6, len(_review_pages)))
             translator.closing = False
-            for _num in _review_pages[:6]:
-                if time.time() >= _review_deadline:
-                    log.warning("review pass stopped on its time cap; page %d and "
-                                "any after it keep their first lettering", _num)
-                    break
-                if not 1 <= _num <= len(sources) or _num not in page_reports:
-                    continue
+
+            def _review_page(_num: int):
+                """Letter one page again from the untouched source.
+
+                Runs on its own thread: nothing here touches the shared page
+                list, the report or the scratch files, and the two dicts the
+                lettering keeps per page are keyed by the page number, so two
+                pages in flight cannot see each other's entries.
+                """
+                _src = sources[_num - 1]
+                _img = (Image.open(_src).convert("RGB") if image_paths
+                        else download_one(_src, cfg, referer))
+                _lrep, _ltim = Report(), {}
+                _pieces = _render_page(_img, cfg, translator, _lrep, _num,
+                                       debug_dir, verify, _ltim)
+                return _pieces, _img, _lrep
+
+            _queue = [n for n in _review_pages[:6]
+                      if 1 <= n <= len(sources) and n in page_reports]
+            _review_workers = 1
+            if _PARALLEL_REVIEW and len(_queue) > 1:
                 try:
-                    _src = sources[_num - 1]
-                    _img = (Image.open(_src).convert("RGB") if image_paths
-                            else download_one(_src, cfg, referer))
-                    _reset_chapter_state()
-                    _lrep, _ltim = Report(), {}
-                    _pieces = _render_page(_img, cfg, translator, _lrep, _num,
-                                           debug_dir, verify, _ltim)
-                except Exception as _exc:  # noqa: BLE001 - first lettering stands
-                    log.warning("review pass page %d failed, first lettering "
-                                "kept: %s", _num, _exc)
-                    continue
+                    _review_workers = max(1, min(len(_queue), int(
+                        os.environ.get("REVIEW_WORKERS", "0") or 0) or
+                        max(2, int(os.environ.get("PAGE_WORKERS", "4") or 4))))
+                except ValueError:
+                    _review_workers = min(len(_queue), 4)
+            _review_pool = (ThreadPoolExecutor(max_workers=_review_workers,
+                                               thread_name_prefix="review")
+                            if _review_workers > 1 else None)
+            if _review_pool is not None:
+                # one reset for the batch: every entry either dict holds is keyed
+                # by page number, so a page still finds its own page empty
+                _reset_chapter_state()
+                _futures = [(n, _review_pool.submit(_review_page, n)) for n in _queue]
+                _results = []
+                for _num, _fut in _futures:
+                    if time.time() >= _review_deadline:
+                        log.warning("review pass stopped on its time cap; page %d and "
+                                    "any after it keep their first lettering", _num)
+                        break
+                    try:
+                        _results.append((_num,) + _fut.result())
+                    except Exception as _exc:  # noqa: BLE001 - first lettering stands
+                        log.warning("review pass page %d failed, first lettering "
+                                    "kept: %s", _num, _exc)
+                _review_pool.shutdown(wait=False, cancel_futures=True)
+            else:
+                _results = []
+                for _num in _queue:
+                    if time.time() >= _review_deadline:
+                        log.warning("review pass stopped on its time cap; page %d and "
+                                    "any after it keep their first lettering", _num)
+                        break
+                    try:
+                        _reset_chapter_state()
+                        _results.append((_num,) + _review_page(_num))
+                    except Exception as _exc:  # noqa: BLE001 - first lettering stands
+                        log.warning("review pass page %d failed, first lettering "
+                                    "kept: %s", _num, _exc)
+            # the scratch files are swapped in page order, exactly as the serial
+            # pass did, so the PDF is assembled from the same set of strips
+            for _num, _pieces, _img, _lrep in sorted(_results, key=lambda r: r[0]):
                 _stale = [_p for _p in page_files
                           if _p.name.startswith(f"p{_num:03d}_")]
                 for _p in _stale:
