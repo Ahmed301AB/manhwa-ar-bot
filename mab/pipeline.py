@@ -168,6 +168,15 @@ from . import bubble, detect, fetch, ocr, pdf, render
 from .pages import Page, download_one, filter_pages, is_ad_strip
 from .translate import TranslationUnavailable, Translator
 
+# The review pass re-letters the pages that still hold English, and it used to
+# do it one page at a time after the page loop had finished: on chapter 51 that
+# serial stretch was 221 s of a 540 s chapter, because each page waited out its
+# own model call while four cores sat idle. Pages are independent and the page
+# loop already letters them on a pool, so the review does the same.
+# REVIEW_PARALLEL=0 restores the one-page-at-a-time pass.
+_PARALLEL_REVIEW = (os.environ.get("REVIEW_PARALLEL", "1") or "1").strip().lower() not in (
+    "0", "false", "no", "off")
+
 log = logging.getLogger(__name__)
 
 # a translation that carries no Arabic letter is not a translation we can draw
@@ -4957,25 +4966,69 @@ def run(
                      ", ".join(str(_p) for _p in _review_pages[:12]),
                      _brought_back, min(6, len(_review_pages)))
             translator.closing = False
-            for _num in _review_pages[:6]:
-                if time.time() >= _review_deadline:
-                    log.warning("review pass stopped on its time cap; page %d and "
-                                "any after it keep their first lettering", _num)
-                    break
-                if not 1 <= _num <= len(sources) or _num not in page_reports:
-                    continue
+
+            def _review_page(_num: int):
+                """Letter one page again from the untouched source.
+
+                Runs on its own thread: nothing here touches the shared page
+                list, the report or the scratch files, and the two dicts the
+                lettering keeps per page are keyed by the page number, so two
+                pages in flight cannot see each other's entries.
+                """
+                _src = sources[_num - 1]
+                _img = (Image.open(_src).convert("RGB") if image_paths
+                        else download_one(_src, cfg, referer))
+                _lrep, _ltim = Report(), {}
+                _pieces = _render_page(_img, cfg, translator, _lrep, _num,
+                                       debug_dir, verify, _ltim)
+                return _pieces, _img, _lrep
+
+            _queue = [n for n in _review_pages[:6]
+                      if 1 <= n <= len(sources) and n in page_reports]
+            _review_workers = 1
+            if _PARALLEL_REVIEW and len(_queue) > 1:
                 try:
-                    _src = sources[_num - 1]
-                    _img = (Image.open(_src).convert("RGB") if image_paths
-                            else download_one(_src, cfg, referer))
-                    _reset_chapter_state()
-                    _lrep, _ltim = Report(), {}
-                    _pieces = _render_page(_img, cfg, translator, _lrep, _num,
-                                           debug_dir, verify, _ltim)
-                except Exception as _exc:  # noqa: BLE001 - first lettering stands
-                    log.warning("review pass page %d failed, first lettering "
-                                "kept: %s", _num, _exc)
-                    continue
+                    _review_workers = max(1, min(len(_queue), int(
+                        os.environ.get("REVIEW_WORKERS", "0") or 0) or
+                        max(2, int(os.environ.get("PAGE_WORKERS", "4") or 4))))
+                except ValueError:
+                    _review_workers = min(len(_queue), 4)
+            _review_pool = (ThreadPoolExecutor(max_workers=_review_workers,
+                                               thread_name_prefix="review")
+                            if _review_workers > 1 else None)
+            if _review_pool is not None:
+                # one reset for the batch: every entry either dict holds is keyed
+                # by page number, so a page still finds its own page empty
+                _reset_chapter_state()
+                _futures = [(n, _review_pool.submit(_review_page, n)) for n in _queue]
+                _results = []
+                for _num, _fut in _futures:
+                    if time.time() >= _review_deadline:
+                        log.warning("review pass stopped on its time cap; page %d and "
+                                    "any after it keep their first lettering", _num)
+                        break
+                    try:
+                        _results.append((_num,) + _fut.result())
+                    except Exception as _exc:  # noqa: BLE001 - first lettering stands
+                        log.warning("review pass page %d failed, first lettering "
+                                    "kept: %s", _num, _exc)
+                _review_pool.shutdown(wait=False, cancel_futures=True)
+            else:
+                _results = []
+                for _num in _queue:
+                    if time.time() >= _review_deadline:
+                        log.warning("review pass stopped on its time cap; page %d and "
+                                    "any after it keep their first lettering", _num)
+                        break
+                    try:
+                        _reset_chapter_state()
+                        _results.append((_num,) + _review_page(_num))
+                    except Exception as _exc:  # noqa: BLE001 - first lettering stands
+                        log.warning("review pass page %d failed, first lettering "
+                                    "kept: %s", _num, _exc)
+            # the scratch files are swapped in page order, exactly as the serial
+            # pass did, so the PDF is assembled from the same set of strips
+            for _num, _pieces, _img, _lrep in sorted(_results, key=lambda r: r[0]):
                 _stale = [_p for _p in page_files
                           if _p.name.startswith(f"p{_num:03d}_")]
                 for _p in _stale:
