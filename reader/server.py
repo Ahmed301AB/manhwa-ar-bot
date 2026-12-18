@@ -26,6 +26,7 @@ Environment:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures as cf
 import hashlib
 import io
 import json
@@ -73,6 +74,22 @@ _inflight_lock = threading.Lock()
 # Drawing is the CPU-heavy half and OCR is single-threaded per page, so two
 # pages in flight keeps the machine busy without starving the phone's request.
 _render_slots = threading.Semaphore(int(os.environ.get("READER_WORKERS", "2")))
+# The site lookup has to end one way or another: the pipeline's fetch tries the
+# page, a reader proxy and two image proxies in turn, which on a site it cannot
+# read is a minute of nothing. A reader that spins forever reads as broken.
+_fetch_pool = cf.ThreadPoolExecutor(max_workers=4)
+CHAPTER_TIMEOUT = float(os.environ.get("READER_CHAPTER_TIMEOUT", "25"))
+
+
+def _bounded(fn, seconds: float, what: str):
+    future = _fetch_pool.submit(fn)
+    try:
+        return future.result(timeout=seconds)
+    except cf.TimeoutError:
+        future.cancel()
+        raise HTTPException(
+            504, f"{what} took longer than {int(seconds)}s; the site did not answer"
+        ) from None
 
 
 def _slug_title(url: str, raw: str) -> str:
@@ -81,7 +98,12 @@ def _slug_title(url: str, raw: str) -> str:
     The site's own title is a page-title string ("[Manga]: Manga Rust Read
     pages: 21"), which is not what a reader wants above the page.
     """
+    # mgeko: /reader/en/rust-chapter-51-eng-li/   roliascan: /read/blade-of-retribution/ch51-6402/
     m = re.search(r"/(?:reader/[a-z]{2}/)?([a-z0-9-]+?)-chapter-([0-9]+(?:\.[0-9]+)?)", url, re.I)
+    if m:
+        series = m.group(1).replace("-", " ").strip().title()
+        return f"{series} - الفصل {m.group(2)}"
+    m = re.search(r"/read/([a-z0-9-]+)/ch([0-9]+(?:\.[0-9]+)?)", url, re.I)
     if m:
         series = m.group(1).replace("-", " ").strip().title()
         return f"{series} - الفصل {m.group(2)}"
@@ -113,8 +135,8 @@ def get_chapter(url: str) -> dict:
                 return data
         except Exception:  # noqa: BLE001 - a bad cache file is just a miss
             pass
-    resolved = fetch.resolve_input(url, CFG)
-    chapter = fetch.fetch_chapter(resolved, CFG)
+    resolved = _bounded(lambda: fetch.resolve_input(url, CFG), CHAPTER_TIMEOUT, "reading that link")
+    chapter = _bounded(lambda: fetch.fetch_chapter(resolved, CFG), CHAPTER_TIMEOUT, "finding the pages")
     images = list(chapter.image_urls)[: max(1, int(CFG.max_pages))]
     if not images:
         raise HTTPException(502, "this chapter page has no page images")

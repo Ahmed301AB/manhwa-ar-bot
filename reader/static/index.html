@@ -142,9 +142,18 @@
   async function openChapter(url) {
     $('err').textContent = '';
     const btn = $('open'); btn.disabled = true; btn.textContent = 'بيفتح…';
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 32000);
     try {
-      const r = await fetch('/api/chapter?url=' + encodeURIComponent(url));
-      if (!r.ok) throw new Error((await r.text()).slice(0, 200) || ('HTTP ' + r.status));
+      const r = await fetch('/api/chapter?url=' + encodeURIComponent(url), {signal: ctl.signal});
+      if (!r.ok) {
+        let msg = 'HTTP ' + r.status;
+        try {
+          const body = await r.json();
+          if (body && body.detail) msg = body.detail;
+        } catch (_) { /* not json */ }
+        throw new Error(msg);
+      }
       chapter = await r.json();
       if (!chapter.count) throw new Error('الفصل ده مفيش فيه صفحات');
       localStorage.setItem('mab.last', url);
@@ -164,8 +173,14 @@
       await goTo(1, {autostart: false});
       if (new URLSearchParams(location.search).get('start') === '1') setPlaying(true);
     } catch (e) {
-      $('err').textContent = 'مش راضي يفتح الفصل: ' + e.message;
+      const why = (e.name === 'AbortError')
+        ? 'السايت مش بيرد، جرّب لينك تاني أو جرّب بعد شوية'
+        : e.message;
+      $('err').textContent = 'مش راضي يفتح الفصل: ' + why;
+      reader.classList.remove('on');
+      landing.style.display = 'flex';
     } finally {
+      clearTimeout(timer);
       btn.disabled = false; btn.textContent = 'افتح الفصل';
     }
   }
